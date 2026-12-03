@@ -80,7 +80,7 @@ struct HostCard: View {
                 Text(host).font(.title3.weight(.semibold)).lineLimit(1)
                 if store.exporters[host] != nil {
                     // reserved as soon as an exporter is configured, so the header never changes height when the numbers land
-                    Text(store.telemetry[host].map { telemetryLine($0) ?? "-" } ?? " ")
+                    Text(store.telemetry[host]?.text ?? " ")
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                         .animation(Motion.hover, value: store.telemetry[host])
                 }

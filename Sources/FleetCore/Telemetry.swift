@@ -55,7 +55,7 @@ private func parseSample(_ line: Substring) -> Sample? {
 /// RAM: total from MemTotal_bytes (Linux) or memory_total_bytes (macOS); available from MemAvailable_bytes,
 /// or free + inactive on macOS; used = total - available.
 /// Temperature: max node_thermal_zone_temp, else max node_hwmon_temp_celsius over CPU/SoC chips
-/// (chip or chip_name contains cpu, soc, coretemp or k10temp), else max over all hwmon temps, else nil.
+/// (chip or chip_name contains cpu, soc, coretemp or k10temp), else nil: never a max over unrelated sensors (nvme, PCI).
 public func parseNodeExporter(_ text: String) -> HostTelemetry {
     var gauges: [String: Double] = [:]
     var zones: [Double] = []
@@ -88,7 +88,7 @@ public func parseNodeExporter(_ text: String) -> HostTelemetry {
             let haystack = (sample.chip + " " + (chipNames[sample.chip] ?? "")).lowercased()
             return ["cpu", "soc", "coretemp", "k10temp"].contains { haystack.contains($0) }
         }
-        result.temperatureC = (cpuLike.isEmpty ? hwmon : cpuLike).map(\.value).max()
+        result.temperatureC = cpuLike.map(\.value).max()
     }
     return result
 }
@@ -104,42 +104,82 @@ public func telemetryLine(_ t: HostTelemetry) -> String? {
     return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
 }
 
-// ---- hosts.json ---------------------------------------------------------------------
+/// What one host's telemetry line shows over time. One failed fetch keeps the last good numbers (no flicker);
+/// "-" appears after 2 failures in a row, or when a fetch has completed and there never was a good value.
+/// An answer with nothing usable counts as a failure.
+public struct HostTelemetryState: Equatable, Sendable {
+    public private(set) var lastGood: HostTelemetry?
+    public private(set) var failures = 0
+    public private(set) var settled = false
+    public init() {}
 
-private struct HostsFile: Decodable {
-    struct Entry: Decodable { var exporter: String? }
-    var hosts: [String: Entry]
+    public mutating func record(_ result: HostTelemetry?) {
+        settled = true
+        if let result, telemetryLine(result) != nil {
+            lastGood = result
+            failures = 0
+        } else {
+            failures += 1
+        }
+    }
+
+    /// nil until the first fetch lands; then the line or "-".
+    public var text: String? {
+        guard settled else { return nil }
+        if let lastGood, failures < 2 { return telemetryLine(lastGood) }
+        return "-"
+    }
 }
 
+// ---- hosts.json ---------------------------------------------------------------------
+
 /// `{"hosts": {"Mac": {"exporter": "http://127.0.0.1:9100"}}}` -> host name to exporter base URL.
-/// Anything unreadable, or an entry without a usable http(s) URL, is skipped: telemetry is optional.
-public func parseHostExporters(_ data: Data) -> [String: URL] {
-    guard let file = try? JSONDecoder().decode(HostsFile.self, from: data) else { return [:] }
-    var result: [String: URL] = [:]
-    for (host, entry) in file.hosts {
-        guard let raw = entry.exporter, let url = URL(string: raw.trimmingCharacters(in: .whitespaces)),
-              ["http", "https"].contains(url.scheme?.lowercased()), url.host != nil else { continue }
-        result[host] = url
+/// Each entry is read on its own: a wrong-typed or unusable entry is skipped and named in `problems`, the others still load.
+/// An entry without an "exporter" key just means no telemetry for that host and is not a problem.
+public func parseHostExporters(_ data: Data) -> (exporters: [String: URL], problems: [String]) {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let hosts = root["hosts"] as? [String: Any] else {
+        return ([:], ["not a JSON object with a \"hosts\" object"])
     }
-    return result
+    var exporters: [String: URL] = [:]
+    var problems: [String] = []
+    for (host, value) in hosts.sorted(by: { $0.key < $1.key }) {
+        guard let entry = value as? [String: Any] else { problems.append("\(host): entry is not an object"); continue }
+        guard let raw = entry["exporter"] else { continue }
+        guard let text = raw as? String else { problems.append("\(host): exporter is not a string"); continue }
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespaces)),
+              ["http", "https"].contains(url.scheme?.lowercased()), url.host != nil else {
+            problems.append("\(host): exporter is not an http(s) URL"); continue
+        }
+        exporters[host] = url
+    }
+    return (exporters, problems)
 }
 
 extension Config {
     public static let hostsFileName = "hosts.json"
 
     /// ~/.config/hummin-menubar/hosts.json (HUMMIN_MENUBAR_HOSTS overrides the path); a missing file means no telemetry.
+    /// Called once at launch: a malformed file or skipped entries are logged there, once, to hummin-menubar.log.
     public static func loadHostExporters() -> [String: URL] {
         var path = FileManager.default.homeDirectoryForCurrentUser.path + "/.config/hummin-menubar/" + hostsFileName
         if let env = ProcessInfo.processInfo.environment["HUMMIN_MENUBAR_HOSTS"], !env.isEmpty { path = env }
         guard let data = FileManager.default.contents(atPath: path) else { return [:] }
-        return parseHostExporters(data)
+        let (exporters, problems) = parseHostExporters(data)
+        for problem in problems {
+            Process.appendToLog(logsDirectory + "/hummin-menubar.log",
+                                "[\(Int(Date().timeIntervalSince1970))] \(hostsFileName) (\(path)): \(problem)\n")
+        }
+        return exporters
     }
 }
 
 // ---- quant / size chip ----------------------------------------------------------------
 
 private let quantPattern = try! NSRegularExpression(
-    pattern: #"(?<![A-Za-z0-9_])(?:[IP]?Q[0-9]+(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP[0-9]+)(?![A-Za-z0-9_])"#)
+    // Optional prefix markers belong to the quant: a standalone "i1 " (imatrix) and a glued "UD-". The core is
+    // Q6K and Q4K_M (no underscore after the digit), Q4_K_M and friends, BF16, F16, F32 or MXFP4.
+    pattern: #"(?<![A-Za-z0-9_])(?:i1 )?(?:UD-)?(?:[IP]?Q[0-9]+K(?:_[SML])?|[IP]?Q[0-9]+(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP[0-9]+)(?![A-Za-z0-9_])"#)
 private let sizePattern = try! NSRegularExpression(
     pattern: #"(?<![A-Za-z0-9.])[0-9]+(?:\.[0-9]+)?B(?:-A[0-9]+(?:\.[0-9]+)?B)?(?![A-Za-z0-9])"#)
 

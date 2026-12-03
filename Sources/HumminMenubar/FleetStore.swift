@@ -33,9 +33,8 @@ final class FleetStore {
     // Anything else displays as "cold" - derived in the view, so rows started
     // before the menubar (or externally) show cold instead of a stale warm.
     private(set) var warmState: [String: String] = [:]
-    // Host telemetry: a host with an exporter is absent until its first fetch lands, then
-    // holds .empty when the exporter did not answer (the card shows "-").
-    private(set) var telemetry: [String: HostTelemetry] = [:]
+    // Host telemetry per host with an exporter: absent until its first fetch lands; see HostTelemetryState for "-".
+    private(set) var telemetry: [String: HostTelemetryState] = [:]
     var query = ""
     var expandedHosts: Set<String> {
         didSet { UserDefaults.standard.set(Array(expandedHosts).sorted(), forKey: "expandedHosts") }
@@ -45,6 +44,8 @@ final class FleetStore {
     @ObservationIgnored private let runner: CommandRunner
     @ObservationIgnored private let fetchTelemetry: @Sendable (URL) async -> HostTelemetry?
     @ObservationIgnored private var telemetryInFlight: Set<String> = []
+    @ObservationIgnored private var telemetryAllowed = false      // true while the window is polling
+    @ObservationIgnored private var launchTelemetryPending = true // the one fetch at launch
     @ObservationIgnored private var recheck = false
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var warmTried: Set<String> = []
@@ -72,7 +73,7 @@ final class FleetStore {
         }
         if !force, let t = lastCheck, Date().timeIntervalSince(t) < Self.checkTTL { return }
         checking = true
-        refreshTelemetry() // rides the health-check cycle, so it never runs while the window is closed
+        refreshTelemetry()
         let servers = self.servers, runner = self.runner
         DispatchQueue.global(qos: .userInitiated).async {
             let group = DispatchGroup()
@@ -131,13 +132,19 @@ final class FleetStore {
         }
     }
 
+    // Telemetry rides the health-check cycle but only while the window is visible (plus once at launch):
+    // refresh(force:) is also called by actions, modes, the menu and the warm-up with the window closed.
     private func refreshTelemetry() {
+        guard telemetryAllowed || launchTelemetryPending else { return }
+        launchTelemetryPending = false
         for (host, url) in exporters where !telemetryInFlight.contains(host) {
             telemetryInFlight.insert(host)
             let fetch = fetchTelemetry
             Task { [weak self] in
                 let result = await fetch(url)
-                self?.telemetry[host] = result ?? .empty
+                var state = self?.telemetry[host] ?? HostTelemetryState()
+                state.record(result)
+                self?.telemetry[host] = state
                 self?.telemetryInFlight.remove(host)
             }
         }
@@ -146,6 +153,7 @@ final class FleetStore {
     func startPolling() {
         // show + the occlusion change both call this; a second call must not force another round
         guard timer == nil else { return }
+        telemetryAllowed = true
         refresh(force: true)
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if let self, !self.checking { self.refresh(force: true) } }
@@ -153,6 +161,7 @@ final class FleetStore {
     }
 
     func stopPolling() {
+        telemetryAllowed = false
         timer?.invalidate()
         timer = nil
     }

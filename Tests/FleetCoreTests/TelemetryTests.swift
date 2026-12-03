@@ -57,12 +57,12 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(telemetryLine(t), "14.9 / 32.0 GB")
     }
 
-    func testHwmonWithoutCpuChipFallsBackToMaxOfAll() {
+    func testHwmonWithoutCpuChipShowsNoTemperature() {
         let text = """
             node_hwmon_temp_celsius{chip="nvme_nvme0",sensor="temp1"} 58
             node_hwmon_temp_celsius{chip="acpitz",sensor="temp1"} 31
             """
-        XCTAssertEqual(parseNodeExporter(text).temperatureC, 58)
+        XCTAssertNil(parseNodeExporter(text).temperatureC)
     }
 
     func testThermalZoneBeatsHotterHwmonAndTakesMaxOfZones() {
@@ -101,17 +101,69 @@ final class TelemetryTests: XCTestCase {
 
     // ---- hosts.json ------------------------------------------------------------------
 
-    func testHostExporters() {
+    func testHostExportersGood() {
         let json = #"{"hosts": {"Mac": {"exporter": "http://127.0.0.1:9100"}, "NAS": {"exporter": " http://192.168.50.111:9100 "}, "Laptop": {}, "Bad": {"exporter": "not a url"}, "Ftp": {"exporter": "ftp://x:1"}}}"#
-        let map = parseHostExporters(Data(json.utf8))
+        let (map, problems) = parseHostExporters(Data(json.utf8))
         XCTAssertEqual(map["Mac"]?.absoluteString, "http://127.0.0.1:9100")
         XCTAssertEqual(map["NAS"]?.absoluteString, "http://192.168.50.111:9100")
         XCTAssertEqual(Set(map.keys), ["Mac", "NAS"])
+        XCTAssertEqual(problems.count, 2) // Bad and Ftp; Laptop without a key is not a problem
     }
 
-    func testHostExportersUnreadableIsEmpty() {
-        XCTAssertTrue(parseHostExporters(Data("nope".utf8)).isEmpty)
-        XCTAssertTrue(parseHostExporters(Data("{}".utf8)).isEmpty)
+    func testHostExportersSkipOnlyTheBadEntry() {
+        let json = #"{"hosts": {"Mac": {"exporter": "http://127.0.0.1:9100"}, "A": 5, "B": {"exporter": 7}, "C": ["x"], "N1": {"exporter": "http://192.168.50.101:9100"}}}"#
+        let (map, problems) = parseHostExporters(Data(json.utf8))
+        XCTAssertEqual(Set(map.keys), ["Mac", "N1"])
+        XCTAssertEqual(problems.count, 3)
+        XCTAssertTrue(problems.contains { $0.hasPrefix("A:") } && problems.contains { $0.hasPrefix("B:") } && problems.contains { $0.hasPrefix("C:") })
+    }
+
+    func testHostExportersMalformedFile() {
+        for text in ["nope", "{}", #"{"hosts": [1]}"#, "[]"] {
+            let (map, problems) = parseHostExporters(Data(text.utf8))
+            XCTAssertTrue(map.isEmpty, text)
+            XCTAssertEqual(problems.count, 1, text)
+        }
+    }
+
+    func testLoaderLogsProblemsOnce() throws {
+        let dir = NSTemporaryDirectory() + "hmb-hosts-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let file = dir + "/hosts.json"
+        try Data(#"{"hosts": {"Mac": {"exporter": "http://127.0.0.1:9100"}, "Bad": {"exporter": 7}}}"#.utf8).write(to: URL(fileURLWithPath: file))
+        setenv("HUMMIN_MENUBAR_HOSTS", file, 1); setenv("HUMMIN_MENUBAR_LOGS", dir, 1)
+        defer { unsetenv("HUMMIN_MENUBAR_HOSTS"); unsetenv("HUMMIN_MENUBAR_LOGS") }
+        XCTAssertEqual(Set(Config.loadHostExporters().keys), ["Mac"])
+        let log = try String(contentsOfFile: dir + "/hummin-menubar.log", encoding: .utf8)
+        XCTAssertEqual(log.split(separator: "\n").count, 1)
+        XCTAssertTrue(log.contains("Bad: exporter is not a string"))
+    }
+
+    // ---- telemetry state ----------------------------------------------------------------
+
+    func testTelemetryStateKeepsLastGoodThroughOneFailure() {
+        let good = HostTelemetry(temperatureC: 50, memoryUsedBytes: 1_073_741_824, memoryTotalBytes: 2_147_483_648)
+        var state = HostTelemetryState()
+        XCTAssertNil(state.text)                       // nothing fetched yet
+        state.record(good)
+        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
+        state.record(nil)                              // one miss: keep the numbers
+        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
+        state.record(nil)                              // two in a row: "-"
+        XCTAssertEqual(state.text, "-")
+        state.record(good)                             // recovered
+        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
+        state.record(nil); state.record(good); state.record(nil)
+        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB") // failures must be consecutive
+    }
+
+    func testTelemetryStateDashWhenNeverGood() {
+        var state = HostTelemetryState()
+        state.record(nil)
+        XCTAssertEqual(state.text, "-")
+        var empty = HostTelemetryState()
+        empty.record(.empty)                           // answered, nothing usable: also a failure
+        XCTAssertEqual(empty.text, "-")
     }
 
     func testMissingHostsFileIsEmpty() {
@@ -157,7 +209,12 @@ final class TelemetryTests: XCTestCase {
     func testDisplayNameDropsTheChipTokens() {
         let cases: [(label: String, name: String, chip: String?)] = [
             ("Qwen3.5 9B Q4_0", "Qwen3.5", "9B \u{00B7} Q4_0"),
-            ("Cyber-Ornith 9B i1 Q6_K", "Cyber-Ornith i1", "9B \u{00B7} Q6_K"),
+            ("Cyber-Ornith 9B i1 Q6_K", "Cyber-Ornith", "9B \u{00B7} i1 Q6_K"),
+            ("Cyber-Ornith 9B i1 IQ2_XXS", "Cyber-Ornith", "9B \u{00B7} i1 IQ2_XXS"),
+            ("Qwen3 30B-A3B UD-Q4_K_XL", "Qwen3", "30B-A3B \u{00B7} UD-Q4_K_XL"),
+            ("Qwen3.8 9B Q6K", "Qwen3.8", "9B \u{00B7} Q6K"),
+            ("Qwen3.8 9B Q4K_M", "Qwen3.8", "9B \u{00B7} Q4K_M"),
+            ("Model i1 no quant", "Model i1 no quant", nil),
             ("Cyber-Tiel Coder 35B-A3B MTP Q4_K_M", "Cyber-Tiel Coder MTP", "35B-A3B \u{00B7} Q4_K_M"),
             ("Replay Trimmer", "Replay Trimmer", nil),
             ("Phi 4 BF16", "Phi 4", "BF16"),

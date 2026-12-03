@@ -5,8 +5,8 @@
 //
 // Usage (top-level code must live in a file named main.swift):
 //   tmp=$(mktemp -d)
-//   cp Sources/FleetCore/{Config,Process,FleetModel}.swift $tmp/
-//   cp Sources/HumminMenubar/{FleetStore,FleetWindow,Controls}.swift $tmp/
+//   cp Sources/FleetCore/{Config,Process,FleetModel,Telemetry}.swift $tmp/
+//   cp Sources/HumminMenubar/{FleetStore,FleetWindow,HostCard,HostTelemetryFetcher,Controls}.swift $tmp/
 //   cp scripts/preview-window.swift $tmp/main.swift
 //   swiftc -O $tmp/*.swift -o $tmp/preview
 //   $tmp/preview outdir      # writes window-{light,dark,search}.png and {expand,collapse,search}-0..6.png
@@ -24,19 +24,28 @@ func s(_ id: String, _ label: String, _ host: String, _ port: UInt16?, mutex: St
            mutexGroup: mutex, modes: modes, modeGet: modes == nil ? nil : "modeget", modeSet: modes == nil ? nil : "modeset {mode}")
 }
 let fleet = [
-    s("mac-qwen", "Qwen 3.8 27B", "Mac", 9998),
+    s("mac-qwen", "Qwen3.5 9B Q4_0", "Mac", 9998),
     s("mac-replay-trimmer", "Replay Trimmer", "Mac", 4100, modes: ["all", "strip", "off"]),
+    s("mac-gemma", "Gemma 2B IQ4_NL", "Mac", 9997),
+    s("mac-mistral", "Mistral 7B Q6_K", "Mac", 9996),
+    s("mac-llama", "Llama 3.1 8B Q8_0", "Mac", 9995),
+    s("mac-phi", "Phi 4 BF16", "Mac", 9994),
     s("laptop-ornith", "Ornith 1.5 35B", "Laptop", 9981, mutex: "laptop-gpu"),
-    s("nas-north", "North Mini Code", "NAS", 9992),
-    s("pi-router", "Router", "Pi", 9990),
+    s("nas-north", "North Mini Code Qwen3-35B-A3B Q4_K_M", "NAS", 9992),
+    s("nas-embed", "Embeddings", "NAS", 9993),
+    s("hq-router", "Router", "HQ", 9990),
+    s("n1-gpt", "GPT OSS 20B MXFP4", "N1", 9971),
+    s("n2-tiny", "Tiny 0.8B Q8_0", "N2", 9972),
+    s("n3-pi", "Pi Mini 2B PQ2_0", "N3", 9973),
+    s("zz-extra", "Extra host server", "Zed", 9960),
 ]
-let running: Set<String> = ["mac-replay-trimmer"]
+let running: Set<String> = ["mac-replay-trimmer", "mac-qwen", "mac-gemma", "mac-mistral", "mac-llama", "nas-embed", "n1-gpt", "hq-router"]
 
 struct Canned: CommandRunner {
     func run(_ command: String, timeout: TimeInterval) -> (exit: Int32, out: String) {
         if command.hasPrefix("health ") {
             let id = String(command.dropFirst(7))
-            if id == "pi-router" { return (-1, "") }          // no response
+            if id == "n2-tiny" { return (-1, "") }          // no response
             return (running.contains(id) ? 0 : 1, "")
         }
         if command == "modeget" { return (0, "strip\n") }
@@ -50,17 +59,28 @@ MainActor.assumeIsolated {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
 
-    let store = FleetStore(servers: fleet, hostOrder: ["Mac", "Laptop", "NAS", "Pi"],
-                           configPath: "/Users/demo/.config/hummin-menubar/servers.json", configError: nil, runner: Canned())
-    store.expandedHosts = ["Mac", "Laptop", "NAS"]
-    store.perform(.start, on: fleet[2])
-    store.perform(.start, on: fleet[3])
+    // hosts.json stand-in: HQ answers nothing (shows "-"), Laptop has no exporter, N1 has no sensors (RAM only)
+    let exporters = ["Mac": "http://127.0.0.1:9100", "NAS": "http://192.168.50.111:9100", "HQ": "http://192.168.50.100:9100",
+                     "N1": "http://192.168.50.101:9100"].mapValues { URL(string: $0)! }
+    let store = FleetStore(servers: fleet, hostOrder: ["Mac", "Laptop", "NAS", "HQ", "N1", "N2", "N3", "N4"],
+                           configPath: "/Users/demo/.config/hummin-menubar/servers.json", configError: nil, runner: Canned(),
+                           exporters: exporters, fetchTelemetry: { url in
+        switch url.host {
+        case "127.0.0.1": return HostTelemetry(temperatureC: 52.4, memoryUsedBytes: 6.1 * 1_073_741_824, memoryTotalBytes: 15.8 * 1_073_741_824)
+        case "192.168.50.111": return HostTelemetry(temperatureC: 47, memoryUsedBytes: 9.6 * 1_073_741_824, memoryTotalBytes: 32 * 1_073_741_824)
+        case "192.168.50.101": return HostTelemetry(memoryUsedBytes: 3 * 1_073_741_824, memoryTotalBytes: 8 * 1_073_741_824)
+        default: return nil
+        }
+    })
+    store.expandedHosts = ["NAS", "Laptop"]
+    store.perform(.start, on: fleet[6])
+    store.perform(.start, on: fleet[7])
     store.refresh(force: true)
     RunLoop.main.run(until: Date().addingTimeInterval(2.5))
 
     @MainActor func makeWindow(dark: Bool) -> (NSWindow, NSHostingView<AnyView>) {
-        let host = NSHostingView(rootView: AnyView(FleetView(store: store).background(Color(nsColor: .windowBackgroundColor))))
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
+        let host = NSHostingView(rootView: AnyView(FleetView(store: store)))
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         win.contentView = host
@@ -83,7 +103,7 @@ MainActor.assumeIsolated {
     }
     capture(dark: false, query: "", file: "window-light.png")
     capture(dark: true, query: "", file: "window-dark.png")
-    capture(dark: false, query: "99", file: "window-search.png")
+    capture(dark: false, query: "Q4", file: "window-search.png")
 
     // Filmstrips: set the starting state, apply one animated change, capture at fixed offsets.
     @MainActor func filmstrip(_ name: String, start: Set<String>, query: String, change: () -> Void) {
@@ -107,9 +127,9 @@ MainActor.assumeIsolated {
             print("\(name) filmstrip ok: \(Set(frames).count) distinct frames of 7")
         }
     }
-    filmstrip("expand", start: ["Laptop", "NAS"], query: "") { withAnimation(Motion.disclosure) { _ = store.expandedHosts.insert("Mac") } }
-    filmstrip("collapse", start: ["Mac", "Laptop", "NAS"], query: "") { withAnimation(Motion.disclosure) { _ = store.expandedHosts.remove("Mac") } }
+    filmstrip("expand", start: ["NAS"], query: "") { withAnimation(Motion.disclosure) { _ = store.expandedHosts.insert("Mac") } }
+    filmstrip("collapse", start: ["Mac", "NAS"], query: "") { withAnimation(Motion.disclosure) { _ = store.expandedHosts.remove("Mac") } }
     // Plain assignment, as typing does: FleetView.list animates on store.query itself.
-    filmstrip("search", start: [], query: "") { store.query = "99" }
+    filmstrip("search", start: [], query: "") { store.query = "Q4" }
 }
 exit(0)

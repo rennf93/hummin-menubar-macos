@@ -6,23 +6,7 @@ import FleetCore
 
 // ---- helpers ---------------------------------------------------------------------
 
-private extension ServerAction {
-    var title: String { rawValue.capitalized }
-}
-
-private func resultWord(_ r: ActionResult) -> String {
-    r.exitCode == -1 ? "\(r.action.title) timed out" : "\(r.action.title) failed (exit \(r.exitCode))"
-}
-
-private func hostSymbol(_ host: String) -> String {
-    switch host {
-    case "Mac": return "desktopcomputer"
-    case "Laptop": return "laptopcomputer"
-    default: return host.hasPrefix("NAS") ? "externaldrive.connected.to.line.below" : "server.rack"
-    }
-}
-
-private func logsURL(_ name: String) -> URL {
+func logsURL(_ name: String) -> URL {
     URL(fileURLWithPath: Config.logsDirectory + "/" + name)
 }
 
@@ -40,6 +24,41 @@ private func checkedText(_ last: Date?, now: Date) -> String {
     return s < 60 ? "Checked \(s) s ago" : "Checked \(s / 60) min ago"
 }
 
+/// Two equal columns, row-major, each row as tall as its taller card, cards top-aligned.
+/// A layout instead of LazyVGrid or stacked HStacks: every card keeps its identity and animates to its new
+/// position when a card above it resizes or the filter regroups the cards.
+private struct TwoColumnLayout: Layout {
+    let spacing: CGFloat
+
+    private func columnWidth(_ proposal: ProposedViewSize) -> CGFloat {
+        max(0, ((proposal.width ?? 640) - spacing) / 2)
+    }
+
+    private func rowHeights(_ subviews: Subviews, columnWidth: CGFloat) -> [CGFloat] {
+        stride(from: 0, to: subviews.count, by: 2).map { first in
+            subviews[first..<min(first + 2, subviews.count)]
+                .map { $0.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil)).height }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let heights = rowHeights(subviews, columnWidth: columnWidth(proposal))
+        return CGSize(width: proposal.width ?? 640, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let width = columnWidth(proposal)
+        var y = bounds.minY
+        for (row, height) in rowHeights(subviews, columnWidth: width).enumerated() {
+            for column in 0..<2 where row * 2 + column < subviews.count {
+                subviews[row * 2 + column].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (width + spacing), y: y),
+                                                 anchor: .topLeading, proposal: ProposedViewSize(width: width, height: nil))
+            }
+            y += height + spacing
+        }
+    }
+}
+
 // ---- root --------------------------------------------------------------------------
 
 struct FleetView: View {
@@ -48,24 +67,15 @@ struct FleetView: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var hosts: [String] {
-        let extra = store.servers.map(\.host).filter { !store.hostOrder.contains($0) }
-        var seen = Set<String>()
-        return (store.hostOrder + extra).filter { seen.insert($0).inserted }
-    }
-
-    private var grouped: [String: [Server]] { Dictionary(grouping: store.servers, by: \.host) }
-
     var body: some View {
         VStack(spacing: 0) {
-            header
-            searchField
+            topBar
             if let error = store.configError { banner(error) }
             list
-            Divider()
             footer
         }
-        .frame(minWidth: 920, minHeight: 520)
+        .frame(minWidth: 860, minHeight: 520)
+        .background(GlassBackdrop())
         .background(shortcuts)
     }
 
@@ -79,32 +89,31 @@ struct FleetView: View {
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private var header: some View {
+    private var topBar: some View {
+        let running = runningCount(store.servers, up: store.up)
         let summary = store.servers.isEmpty ? "No servers"
-            : fleetSummary(total: store.servers.count, running: runningCount(store.servers, up: store.up), checked: store.lastCheck != nil)
-        return HStack(spacing: 10) {
+            : fleetSummary(total: store.servers.count, running: running, checked: store.lastCheck != nil)
+        return HStack(spacing: 16) {
+            StatusRing(running: running, total: store.servers.count, size: 32, lineWidth: 5)
             VStack(alignment: .leading, spacing: 2) {
-                Text(summary).font(.headline)
+                Text(summary).font(.title2.weight(.semibold))
                     .contentTransition(.numericText())
                     .animation(Motion.disclosure, value: summary)
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     Text(checkedText(store.lastCheck, now: ctx.date)).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Spacer()
-            if store.checking { ProgressView().controlSize(.small) }
+            Spacer(minLength: 16)
+            // fixed slot: the spinner appearing must not push the search field
+            ZStack { if store.checking { ProgressView().controlSize(.small) } }.frame(width: 16, height: 16)
+            SearchField(text: $store.query, focused: $searchFocused).frame(width: 260)
             Button { store.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(HumminIconButtonStyle())
                 .keyboardShortcut("r", modifiers: .command)
                 .help("Refresh (\u{2318}R)")
                 .accessibilityLabel("Refresh")
         }
-        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
-    }
-
-    private var searchField: some View {
-        SearchField(text: $store.query, focused: $searchFocused)
-            .padding(.horizontal, 16).padding(.bottom, 10)
+        .padding(.horizontal, Look.page).padding(.top, Look.gridGap).padding(.bottom, Look.gridGap)
     }
 
     private func banner(_ message: String) -> some View {
@@ -114,39 +123,40 @@ struct FleetView: View {
             Button("Reveal Config Folder") { NSWorkspace.shared.open(configFolder(store)) }
                 .buttonStyle(HumminButtonStyle(.secondary))
         }
-        .padding(10)
-        .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 8))
-        .padding(.horizontal, 16).padding(.bottom, 10)
+        .padding(12)
+        .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, Look.page).padding(.bottom, Look.gridGap)
     }
 
     private var list: some View {
-        let groups = grouped
+        let groups = Dictionary(grouping: store.servers, by: \.host)
         let searching = !store.query.trimmingCharacters(in: .whitespaces).isEmpty
-        let cards: [(host: String, all: [Server], shown: [Server])] = hosts.compactMap { host in
-            let all = groups[host] ?? []
-            let shown = all.filter { matches($0, query: store.query) }
-            return (all.isEmpty || shown.isEmpty) ? nil : (host, all, shown)
-        }
+        let cards: [(host: String, all: [Server], shown: [Server])] =
+            orderedHosts(hostOrder: store.hostOrder, servers: store.servers).compactMap { host in
+                let all = groups[host] ?? []
+                let shown = all.filter { matches($0, query: store.query) }
+                return shown.isEmpty ? nil : (host, all, shown)
+            }
         return ScrollView {
-            // 2x2 host grid: row-major order follows hostOrder (Mac | Laptop // NAS | Rennberry);
-            // cells top-align so a collapsed card never drifts below its expanded row-mate
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12, alignment: .top), GridItem(.flexible(), spacing: 12, alignment: .top)], spacing: 12) {
+            VStack(spacing: Look.gridGap) {
                 if searching && cards.isEmpty {
                     Text("No servers match \u{201C}\(store.query)\u{201D}")
                         .foregroundStyle(.secondary).padding(.top, 40)
-                        .gridCellColumns(2)
                 }
-                ForEach(cards, id: \.host) { card in
-                    HostCard(store: store, host: card.host, all: card.all, shown: card.shown, forceExpanded: searching)
+                TwoColumnLayout(spacing: Look.gridGap) {
+                    ForEach(cards, id: \.host) { card in
+                        HostCard(store: store, host: card.host, all: card.all, shown: card.shown, forceExpanded: searching)
+                    }
                 }
             }
-            .padding(.horizontal, 16).padding(.bottom, 12)
+            .padding(.horizontal, Look.page).padding(.bottom, Look.page)
             .animation(reduceMotion ? nil : Motion.disclosure, value: store.query)
         }
     }
 
     private var footer: some View {
         HStack(spacing: 8) {
+            Image(systemName: "gearshape").foregroundStyle(.secondary).accessibilityHidden(true)
             Text(store.configPath ?? "No config loaded")
                 .font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
@@ -163,187 +173,8 @@ struct FleetView: View {
             } label: { Text("Open Logs") }
                 .buttonStyle(HumminButtonStyle(.quiet, icon: "doc.text"))
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
-    }
-}
-
-// ---- host card ------------------------------------------------------------------------
-
-private struct HostCard: View {
-    let store: FleetStore
-    let host: String
-    let all: [Server]
-    let shown: [Server]
-    let forceExpanded: Bool
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var expanded: Bool { forceExpanded || store.expandedHosts.contains(host) }
-
-    var body: some View {
-        let countText = "\(runningCount(all, up: store.up)) of \(all.count) running"
-        let shape = RoundedRectangle(cornerRadius: Look.cardRadius, style: .continuous)
-        VStack(spacing: 0) {
-            Button(action: toggle) {
-                HStack(spacing: 8) {
-                    Image(systemName: hostSymbol(host)).frame(width: 20).foregroundStyle(Color.accentColor)
-                    Text(host).font(.headline)
-                    Text(countText).font(.subheadline).foregroundStyle(.secondary)
-                        .contentTransition(.numericText())
-                        .animation(Motion.disclosure, value: countText)
-                    Spacer()
-                    ChevronTile(expanded: expanded, hovered: hovered)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(HostHeaderButtonStyle(hovered: hovered))
-            .onHover { hovered = $0 }
-            .onDisappear { hovered = false }
-            .accessibilityValue(expanded ? "expanded" : "collapsed")
-
-            if expanded {
-                VStack(spacing: 0) {
-                    ForEach(shown, id: \.id) { server in
-                        Divider().padding(.leading, 30)
-                        ServerRow(store: store, server: server)
-                    }
-                }
-                .transition(.opacity)
-            }
-        }
-        .background(.background.secondary, in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color.primary.opacity(Look.cardStroke), lineWidth: Look.cardStrokeWidth))
-    }
-
-    private func toggle() {
-        withAnimation(reduceMotion ? nil : Motion.disclosure) {
-            if expanded { store.expandedHosts.remove(host) } else { store.expandedHosts.insert(host) }
-        }
-    }
-}
-
-// ---- server row -------------------------------------------------------------------------
-
-private struct StateDot: View {
-    let phase: ServerPhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var color: Color {
-        switch phase {
-        case .running: return .green
-        case .stopped: return Color(nsColor: .secondaryLabelColor)
-        case .checking: return Color(nsColor: .tertiaryLabelColor)
-        case .noResponse: return .clear
-        case .pending: return .orange
-        }
-    }
-
-    var body: some View {
-        let dot = Circle().fill(color)
-            .overlay { if phase == .noResponse { Circle().strokeBorder(Color.red, lineWidth: 1.5) } }
-            .frame(width: 8, height: 8)
-            .shadow(color: phase == .running ? .green.opacity(0.55) : .clear, radius: 3)
-            .animation(.easeOut(duration: 0.2), value: phase)
-        if case .pending = phase, !reduceMotion {
-            dot.phaseAnimator([0.35, 1.0]) { v, o in v.opacity(o) } animation: { _ in .easeInOut(duration: 0.8) }
-        } else {
-            dot
-        }
-    }
-}
-
-private struct ServerRow: View {
-    let store: FleetStore
-    let server: Server
-    @State private var hovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let failed = (store.lastResult[server.id].map { !$0.succeeded } ?? false) && store.pending[server.id] == nil
-        let state = rowState(up: store.up[server.id], pending: store.pending[server.id], checked: store.lastCheck != nil)
-        let mode = store.modes[server.id]
-        let siblings = mutexSiblings(of: server, in: store.servers)
-        let also = siblings.isEmpty ? "" : "Also stops: " + siblings.map(\.label).joined(separator: ", ")
-        // Warm rows always surface their warm state: cold (default - covers
-        // externally started or pre-feature servers), warming-up, warm. Hidden
-        // only while a start/stop action is pending, when the state word
-        // already says "Starting"/"Stopping".
-        let warmLabel: String? = {
-            guard server.warm == true else { return nil }
-            if store.pending[server.id] != nil { return nil }
-            if store.up[server.id] != true { return nil }
-            if store.warmState[server.id] == "warming-up" { return "warming up" }
-            if store.warmState[server.id] == "warm" { return "warm" }
-            return "cold"
-        }()
-        let caption = [server.port.map { ":\($0)" }, state.stateWord, mode, warmLabel]
-            .compactMap { $0 }.joined(separator: " \u{00B7} ")
-
-        HStack(spacing: 10) {
-            StateDot(phase: state.phase)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(server.label)
-                Text(caption).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                if let r = store.lastResult[server.id], !r.succeeded, store.pending[server.id] == nil {
-                    HStack(spacing: 6) {
-                        Text(resultWord(r)).foregroundStyle(.red)
-                        Button("Show Log") { NSWorkspace.shared.open(logsURL("hummin-menubar-actions.log")) }
-                            .buttonStyle(HumminButtonStyle(.secondary, compact: true))
-                    }
-                    .font(.caption)
-                    .transition(.opacity)
-                }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(server.label), \(server.port.map { "port \($0), " } ?? "")\(state.stateWord)")
-            Spacer(minLength: 8)
-            if let modes = server.modes {
-                ModeChip(modes: modes, current: store.pendingMode[server.id] ?? mode ?? "",
-                         pending: store.pendingMode[server.id] != nil) { store.setMode($0, on: server) }
-            }
-            ZStack(alignment: .trailing) {
-                // Invisible Restart + Stop pair: sizes the slot so the label column never reflows.
-                HStack(spacing: 6) { restart(also: ""); stop }
-                    .hidden().accessibilityHidden(true)
-                controls(state, also: also)
-            }
-            .fixedSize()
-            .animation(Motion.hover, value: state.phase)
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .animation(reduceMotion ? nil : Motion.disclosure, value: failed)
-        .background(Color.primary.opacity(hovered ? Look.rowHover : 0))
-        .onHover { hovered = $0 }
-        .onDisappear { hovered = false }
-        .animation(Motion.hover, value: hovered)
-    }
-
-    @ViewBuilder
-    private func controls(_ state: RowState, also: String) -> some View {
-        if case .pending = state.phase {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small).accessibilityLabel(state.stateWord)
-                if state.canStop { stop }
-            }
-            .transition(.opacity)
-        } else if state.canStart {
-            Button("Start") { store.perform(.start, on: server) }
-                .buttonStyle(HumminButtonStyle(.primary, icon: "play.fill")).help(also)
-                .transition(.opacity)
-        } else {
-            HStack(spacing: 6) { restart(also: also); stop }.transition(.opacity)
-        }
-    }
-
-    private func restart(also: String) -> some View {
-        Button("Restart") { store.perform(.restart, on: server) }
-            .buttonStyle(HumminButtonStyle(.secondary, icon: "arrow.clockwise")).help(also)
-    }
-
-    private var stop: some View {
-        Button("Stop") { store.perform(.stop, on: server) }
-            .buttonStyle(HumminButtonStyle(.secondary, icon: "stop.fill", iconTint: .red))
+        .padding(.horizontal, Look.page).padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 }

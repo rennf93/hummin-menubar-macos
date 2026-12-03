@@ -62,6 +62,12 @@ cp examples/servers.example.json ~/.config/hummin-menubar/servers.json
 Config search order: `$HUMMIN_MENUBAR_CONFIG`, then
 `~/.config/hummin-menubar/servers.json`, then `./servers.json`.
 
+Host cards can show a telemetry line ("52 °C · 6.1 / 15.8 GB") from a
+Prometheus node_exporter. List the exporters in the optional
+`~/.config/hummin-menubar/hosts.json` (see `examples/hosts.example.json`);
+a host that is not listed shows no line, and an exporter that does not answer
+shows "-". It is fetched with the health checks, only while the window is visible.
+
 | Field | Meaning |
 |---|---|
 | `hostOrder` | root menu order of the host groups |

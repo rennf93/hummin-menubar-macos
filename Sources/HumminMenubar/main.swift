@@ -57,18 +57,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func makeWindow() -> NSWindow {
         let hosting = NSHostingController(rootView: FleetView(store: store, onClose: { [weak self] in self?.window?.close() }))
         hosting.sizingOptions = []
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
         w.contentViewController = hosting
         w.title = "Hummin"
         w.toolbarStyle = .unified
         w.isReleasedWhenClosed = false
-        w.setContentSize(NSSize(width: 1100, height: 760))
-        w.contentMinSize = NSSize(width: 920, height: 520)
+        w.setContentSize(NSSize(width: 900, height: 760))
+        w.contentMinSize = NSSize(width: 860, height: 520)
         w.center()
-        // new autosave name: the 2-column grid needs a wider frame than the old saved one
-        w.setFrameAutosaveName("HumminFleetWindowGrid")
+        // new autosave name: the glass-card layout has its own default size
+        w.setFrameAutosaveName("HumminFleetWindowGlass")
         w.delegate = self
         return w
     }
@@ -142,7 +142,8 @@ let (loadedServers, loadedHostOrder, loadedPath, configError): ([Server], [Strin
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate(store: FleetStore(servers: loadedServers, hostOrder: loadedHostOrder,
-                                                 configPath: loadedPath, configError: configError, runner: ZshRunner()))
+                                                 configPath: loadedPath, configError: configError, runner: ZshRunner(),
+                                                 exporters: Config.loadHostExporters()))
     app.delegate = delegate
     app.run() // delegate stays alive: run() never returns
 }

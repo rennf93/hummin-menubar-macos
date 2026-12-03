@@ -1,11 +1,11 @@
 # hummin-menubar window design contract
 
-The menubar app is a status item that opens one native window: the fleet. The dropdown menu it replaces became unusable at 45 servers across 4 hosts. The window's structure follows the hummin page in the NixOS settings shell (serpantinum `quickshell/guide/HumminTab.qml`): host cards that expand and collapse, and server rows with state, port, mode and inline actions. It uses native macOS materials and type, with its own controls (see Controls).
+The menubar app is a status item that opens one native window: the fleet. The dropdown menu it replaces became unusable at 45 servers across 4 hosts. The window's structure follows the hummin page in the NixOS settings shell (serpantinum `quickshell/guide/HumminTab.qml`): host cards that expand and collapse, and server rows with state, port, mode and inline actions. It is dressed as glass cards: each host is a card on a native translucent material in a 2-column grid, with a status ring, a telemetry line, quant chips and compact actions. It uses native macOS materials and type, with its own controls (see Controls).
 
 ## Rules
 
 1. **UX first.** One glance answers "what is running, where, and did my last action work?" Failures are shown in the row, not only in a log file.
-2. **Native frame, crafted controls.** SwiftUI inside an `NSWindow`, SF Symbols, system font, system accent (`Color.accentColor`), automatic light and dark. Buttons, the disclosure chevron, the mode chip and the search field are custom styles defined in Controls; no `.bordered`, `.borderedProminent`, `.link` or `Picker(.menu)` remains. Colors are the accent, `Color.primary` at the opacities in Controls, and the status tones (green running, orange pending, red failed). A tone always comes with a word.
+2. **Native frame, crafted controls.** SwiftUI inside an `NSWindow`, SF Symbols, system font, system accent (`Color.accentColor`), automatic light and dark. Buttons, the disclosure chevron, the mode chip and the search field are custom styles defined in Controls; no `.bordered`, `.borderedProminent`, `.link` or `Picker(.menu)` remains. Colors are the accent, `Color.primary` at the opacities in Controls, and the status tones (green running, orange pending, red failed). A tone always comes with a word (the ring and the dots sit next to "2 of 19 running" or the state word). Surfaces are system materials (`.regularMaterial`), never hand-picked fills.
 3. **Behavior parity.** Action semantics, mutex groups, mode switching, health checks, timeouts and log formats are unchanged from the dropdown, and `servers.json` stays byte-compatible with the Linux app.
 4. **Energy.** Health checks run only while the window is visible, plus once at launch. Nothing polls in the background.
 5. **Every motion is smooth or absent.** Nothing jumps, slides through a clip, or snaps mid-animation. Every height change (expand, collapse, search filtering, a failed-action line appearing or clearing) animates with `Motion.disclosure`. Reduce Motion removes scale, overshoot and height animation, and keeps short fades.
@@ -14,8 +14,8 @@ The menubar app is a status item that opens one native window: the fleet. The dr
 
 `Package.swift` uses swift-tools 5.9 and platform macOS 14 (`@Observable`, `phaseAnimator`). There are three targets:
 
-- `FleetCore` (library, `Sources/FleetCore`): `Config.swift`, `Process.swift` and `FleetModel.swift`. Foundation only, no AppKit or SwiftUI.
-- `HumminMenubar` (executable, `Sources/HumminMenubar`): `main.swift`, `Bird.swift`, `FleetStore.swift`, `FleetWindow.swift`, `Controls.swift` and `Resources/`. Depends on `FleetCore`.
+- `FleetCore` (library, `Sources/FleetCore`): `Config.swift`, `Process.swift`, `FleetModel.swift` and `Telemetry.swift`. Foundation only, no AppKit or SwiftUI.
+- `HumminMenubar` (executable, `Sources/HumminMenubar`): `main.swift`, `Bird.swift`, `FleetStore.swift`, `FleetWindow.swift` (top bar, grid, footer), `HostCard.swift` (card and rows), `HostTelemetryFetcher.swift`, `Controls.swift` and `Resources/`. Depends on `FleetCore`.
 - `FleetCoreTests` (test, `Tests/FleetCoreTests`).
 
 ## FleetCore API (pure, unit-tested)
@@ -64,6 +64,26 @@ public func matches(_ server: Server, query: String) -> Bool             // case
 public func command(for action: ServerAction, on server: Server) -> String // stop: down; start: up; restart: "<down>; sleep 2; <up>"
 ```
 
+`Telemetry.swift` (pure, unit-tested with sample texts for a Raspberry Pi, the NAS and macOS):
+
+```swift
+public struct HostTelemetry: Equatable, Sendable { temperatureC, memoryUsedBytes, memoryTotalBytes: Double? ; static let empty }
+public func parseNodeExporter(_ text: String) -> HostTelemetry   // node_exporter text format
+public func telemetryLine(_ t: HostTelemetry) -> String?         // "52 °C · 6.1 / 15.8 GB" (GB = 1024^3), nil when nothing usable
+public func parseHostExporters(_ data: Data) -> [String: URL]    // hosts.json
+extension Config { static func loadHostExporters() -> [String: URL] }
+public func modelChipText(_ label: String) -> String?            // "9B · Q4_0"
+public func modelDisplayName(_ label: String) -> String          // "Qwen3.5 9B Q4_0" -> "Qwen3.5"
+public func orderedHosts(hostOrder: [String], servers: [Server]) -> [String]
+```
+
+- RAM: total is `node_memory_MemTotal_bytes` (Linux) or `node_memory_total_bytes` (macOS). Available is `node_memory_MemAvailable_bytes`, or on macOS `node_memory_free_bytes + node_memory_inactive_bytes`. Used = total - available. Without both, no RAM.
+- Temperature: the max of `node_thermal_zone_temp`; else the max of `node_hwmon_temp_celsius` over CPU/SoC chips (the `chip` label, or its `chip_name` from `node_hwmon_chip_names`, contains `cpu`, `soc`, `coretemp` or `k10temp`; a Raspberry Pi `cpu_thermal` matches `cpu`); if none match, the max over all hwmon temps; else none. The macOS exporter's `node_thermal_temperature_celsius` is not read.
+- `hosts.json` (optional, `~/.config/hummin-menubar/hosts.json`, `HUMMIN_MENUBAR_HOSTS` overrides the path): `{"hosts": {"Mac": {"exporter": "http://127.0.0.1:9100"}}}`. A missing file, a missing host, or an entry without an http(s) URL means no telemetry for that host, not an error. Exporter URLs are not keys in `servers.json`, which stays byte-compatible with the Linux app.
+- `modelChipText`: case-sensitive tokens as they appear. Quant: `Q4_0`, `Q4_K_M`, `Q6_K`, `Q8_0`, `IQ2_XXS`, `IQ4_NL`, `PQ2_0`, `BF16`, `F16`, `F32`, `MXFP4`. Size: `9B`, `0.8B`, `35B-A3B`. Both give "9B · Q4_0"; one alone is shown alone; neither gives no chip.
+- `modelDisplayName`: the label minus the tokens `modelChipText` shows, with dangling separators and double spaces removed ("Cyber-Tiel Coder 35B-A3B MTP Q4_K_M" shows "Cyber-Tiel Coder MTP" with chip "35B-A3B · Q4_K_M"). A label with no tokens, or one that would end up empty, is unchanged. Only the displayed name changes: search matching, the tooltip and the accessibility label keep the full label.
+- `orderedHosts`: hosts in `hostOrder` that have servers, then the others alphabetically.
+
 `Process.swift` fixes, each covered by a test:
 
 - `Process.run(_:_:wait:)` gets the same deadline as `runLogged`, because a hung `ssh` mutex stop could block a thread forever. It becomes `runLogged` with a timeout.
@@ -88,11 +108,14 @@ struct ZshRunner: CommandRunner        // /bin/zsh -lc, logs exactly like today'
     private(set) var lastResult: [String: ActionResult]
     private(set) var lastCheck: Date?
     private(set) var checking: Bool
+    let exporters: [String: URL]        // host -> node_exporter base URL, from hosts.json
+    private(set) var telemetry: [String: HostTelemetry] // absent until the first fetch lands; .empty when the exporter did not answer
     var query: String
     var expandedHosts: Set<String>      // persisted in UserDefaults key "expandedHosts"; first launch expands none
 
     private(set) var pendingMode: [String: String] // server id -> mode being applied
-    init(servers: [Server], hostOrder: [String], configPath: String?, configError: String?, runner: CommandRunner)
+    init(servers: [Server], hostOrder: [String], configPath: String?, configError: String?, runner: CommandRunner,
+         exporters: [String: URL] = [:], fetchTelemetry: @escaping @Sendable (URL) async -> HostTelemetry? = ...)
     func refresh(force: Bool)           // 5 s TTL unless forced; concurrent checks, 5 s group deadline
     func perform(_ action: ServerAction, on server: Server)
     func setMode(_ mode: String, on server: Server) // 10 s timeout (unchanged); pendingMode set while it runs, then refresh(force: true)
@@ -103,6 +126,7 @@ struct ZshRunner: CommandRunner        // /bin/zsh -lc, logs exactly like today'
 
 Semantics. The dropdown behavior is kept, and the defects the contract review found are fixed:
 
+- Telemetry: every `refresh` that starts a health check also starts one `GET <exporter>/metrics` per host with an exporter (2 s timeout, `HostTelemetryFetcher`, one in flight per host). It therefore runs only while the window is visible (plus once at launch), never in the background. A host that does not answer gets `.empty` and shows "-".
 - `perform`: mutex siblings are stopped first through the runner with a 25 s deadline (the dropdown used `Process.run`, which had no deadline). The 2 s settle runs only when at least one sibling exists (the dropdown slept whenever `mutexGroup` was set). Then the action command runs with the 25 s timeout and `lastResult` is recorded. `hummin-menubar-actions.log` gets the same line format, written by the store (`logAction`). The health log is still written by `runLogged`.
 - `refresh(force: true)` while a check is running is no longer dropped: it sets a flag and exactly one more check runs when the current one lands. The dropdown silently skipped the post-action refresh in that case.
 - Check results are collected under the lock and copied under the lock before being published on the main actor. The dropdown read the dictionary on main without the lock.
@@ -119,33 +143,34 @@ Semantics. The dropdown behavior is kept, and the defects the contract review fo
 ## Window
 
 - `NSWindow` hosting `NSHostingController(rootView: FleetView(store:))`, titled "Hummin" with a unified toolbar style. Set `hostingController.sizingOptions = []` so SwiftUI does not fight the window's size or frame autosave.
-- Default size 560x700, `contentMinSize` 460x420, `setFrameAutosaveName("HumminFleetWindow")`, `isReleasedWhenClosed = false`.
+- Default content size 900x760, `contentMinSize` 860x520, `setFrameAutosaveName("HumminFleetWindowGlass")`, `isReleasedWhenClosed = false`.
 - Cmd-R and Cmd-F are `.keyboardShortcut`s on the view's Refresh button and on a hidden focus-search button. The status-item menu's key equivalents only work while that menu is open.
 - Esc clears the search when it is non-empty, otherwise it closes the window.
 - Polling starts when the window becomes visible (`windowDidChangeOcclusionState`, `orderFront`) and stops when it closes or is fully occluded.
 
 ### Layout (top to bottom)
 
-1. **Header row:** the fleet summary ("12 of 45 running", `.contentTransition(.numericText())`), "Checked 3 s ago" (`TimelineView(.periodic(from:by: 1))`), a small `ProgressView` while checking, and a Refresh icon button (`HumminIconButtonStyle`, `arrow.clockwise`, Cmd-R).
-2. **Search field** (`SearchField` in Controls): magnifying glass prefix, placeholder "Filter servers", Cmd-F focuses it. With a query, hosts with matches auto-expand, hosts without matches are hidden, and an empty result says "No servers match "<query>"". Query changes (typing, clear button, Esc) animate the cards and rows with `Motion.disclosure` (`nil` under Reduce Motion), so the chevron's spring and the card's height move together.
+Spacing is an 8-pt grid (`Look` in Controls: page margin 24, card gap 16, card padding 16, row padding 12 and 16). Type hierarchy: title (host name, `.title3` semibold; fleet headline, `.title2` semibold), body (row name), callout (collapsed running names), caption (state line, telemetry, "Checked 3 s ago").
+
+0. **Backdrop** (`GlassBackdrop`): `windowBackgroundColor` with two blurred accent-color glows, so the card materials have something to blur. Removed under Reduce Transparency.
+1. **Top bar:** a 32 pt aggregate `StatusRing`, the fleet summary as the headline ("5 of 78 running", `.contentTransition(.numericText())`) with "Checked 3 s ago" under it (`TimelineView(.periodic(from:by: 1))`), then on the right a fixed 16 pt slot for the checking spinner (so the search field never shifts), the search field (260 pt) and the Refresh icon button (`HumminIconButtonStyle`, `arrow.clockwise`, Cmd-R).
+2. **Search field** (`SearchField` in Controls): material fill, hairline stroke, magnifying glass prefix, placeholder "Filter servers", Cmd-F focuses it. With a query, hosts with matches auto-expand, hosts without matches are hidden, and an empty result says "No servers match "<query>"". Query changes animate the cards and rows with `Motion.disclosure` (`nil` under Reduce Motion).
 3. **Config error banner** when `configError` is set: red-tinted, the message, a "Reveal Config Folder" button (`.secondary` role).
-4. **Host cards** (`ScrollView` + `VStack(spacing: 12)`, not `LazyVStack`: a lazy stack does not animate the cards below a resizing card, they jump), in `hostOrder`:
-   - Header: SF Symbol in the accent color (`Mac` `desktopcomputer`, `Laptop` `laptopcomputer`, prefix `NAS` `externaldrive.connected.to.line.below`, otherwise `server.rack`), host name (headline), "2 of 12 running" (secondary, numeric transition), and the `ChevronTile` on the trailing edge. The whole header is one button toggling expansion (`HostHeaderButtonStyle`).
-   - Card: `.background(.background.secondary, in: .rect(cornerRadius: 12, style: .continuous))`, a 0.5 pt `Color.primary.opacity(0.08)` stroke on the same shape, and `.clipShape` with the same shape.
-   - Body: server rows separated by hairline dividers (`Divider().padding(.leading, 30)`), inserted and removed as in Motion.
-5. **Server row** (constant height for a given content; nothing jumps when state changes):
-   - Hover: the row gets a `Color.primary.opacity(0.035)` background (full card width), faded in and out per Motion.
-   - Leading state dot, 8 pt: green running (with a soft glow: `.shadow(color: .green.opacity(0.55), radius: 3)`), secondary gray stopped, orange pending (opacity pulse via `phaseAnimator`), tertiary checking, red-outlined hollow no response.
-   - Label (body). Below it a caption: `:9996 · Running` (port omitted when nil; `monospacedDigit()`), plus `· mode strip` when a mode is known.
-   - When the last action failed: a red caption line "Start failed (exit 1)" with a "Show Log" button (`HumminButtonStyle(.secondary, compact: true)`: 18 pt high, 11 pt label, 6 pt padding, neutral fill so it reads as a button) that opens `~/Library/Logs/hummin-menubar-actions.log`. A later success clears it. The line enters and leaves with `.transition(.opacity)` while the row height animates with `Motion.disclosure`.
-   - Trailing: the `ModeChip` when `modes` exists. Then the actions, each `HumminButtonStyle` with an icon:
-     - idle and stopped: "Start" (`.primary`, `play.fill`)
-     - idle and running: "Restart" (`.secondary`, `arrow.clockwise`) and "Stop" (`.secondary`, `stop.fill`, icon tinted red)
-     - pending: `ProgressView().controlSize(.small)` with `.accessibilityLabel(state.stateWord)`, plus "Stop" when `canStop`. No visible state word here: the caption already says "Starting...".
-     - The trailing actions sit in a fixed-width trailing slot sized for "Restart" + "Stop", right-aligned, so the label column never reflows when the buttons swap.
-   - Mutex: when `mutexSiblings` is non-empty, Start and Restart carry `.help("Also stops: A, B")`.
-   - Accessibility: one element per row with label "<label>, port <p>, <state word>"; the buttons stay separately reachable.
-6. **Footer:** config path (caption, middle truncation), "Reveal Config" (`folder`) and "Open Logs" (`doc.text`) as `.quiet` buttons.
+4. **Host grid** (`ScrollView` + `TwoColumnLayout`): two equal columns, row-major, each row as tall as its taller card, cards top-aligned. Order: `orderedHosts` (hosts in `hostOrder` that have servers, in that order, then the others alphabetically). With `hostOrder` `["Mac","Laptop","NAS","HQ","N1","N2","N3","N4"]` the rows are Mac | Laptop, NAS | HQ, N1 | N2, N3 | N4. No host name is hard-coded except in `hostSymbol`. `TwoColumnLayout` is a custom `Layout` rather than `LazyVGrid` or stacked `HStack`s: a lazy grid does not animate the cards below a resizing card (they jump), and regrouping `HStack` rows destroys card identity. Every card keeps its identity and moves with `Motion.disclosure`.
+5. **Host card** (`HostCard`, `.glassCard()`): `.regularMaterial`, continuous 16 pt corners, a 0.5 pt `Color.primary.opacity(0.12)` hairline, a soft shadow in light mode only, clipped to the shape.
+   - Header (one button toggling expansion, `HostHeaderButtonStyle`): a 32 pt tile with the host symbol in the accent color (`hostSymbol`: `Mac` `desktopcomputer`, `Laptop` `laptopcomputer`, `NAS` `externaldrive.connected.to.line.below`, otherwise `cpu`), the host name (title, semibold), the telemetry line under it, then a 20 pt `StatusRing` with "2 of 19 running" (numeric transition) and the `ChevronTile`.
+   - Telemetry line: "52 °C · 6.1 / 15.8 GB" (caption, secondary). Shown only for hosts with an exporter in `hosts.json`; the line is reserved from the start so the header never changes height when the numbers land; "-" when the exporter did not answer; the temperature or the RAM part is left out when the exporter does not expose it.
+   - Collapsed: below the header, the running servers inline (up to 3, then "+N more"), or "Nothing running" once a check has landed. Each is a green dot and the name, read by VoiceOver as "<name>, running". The block fades with `.transition(.opacity)` while the card height animates with `Motion.disclosure`.
+   - Expanded: server rows separated by hairline dividers.
+6. **Server row** (constant height for a given content; nothing jumps when state changes). Two lines to the right of an 8 pt state dot:
+   - Line 1: the display name (`modelDisplayName` of the label, body, up to 2 lines), the `Chip` from `modelChipText` ("9B · Q4_0", 11 pt, capsule, neutral fill, hidden from VoiceOver because the label already says it), and on the trailing edge the `ModeChip` when `modes` exists.
+   - Line 2: the caption `:9996 · Running` (port omitted when nil; `monospacedDigit()`; `· mode` and `· warm|cold|warming up` appended as before) and, trailing, the actions as compact buttons (`HumminButtonStyle(..., compact: true)`): Start (`.primary`, `play.fill`) when stopped; Restart and Stop (`.secondary`, Stop's icon red) when running; a `ProgressView` plus Stop while pending. The slot is fixed-width (sized by an invisible Restart + Stop pair) so the caption never reflows.
+   - Action visibility: always visible for running and pending rows; for idle rows visible while the row is hovered or one of its buttons has keyboard focus. Hidden by opacity only (never removed), so the buttons stay in the accessibility tree and keep their focus order. Mutex rules and the "Also stops: ..." help are unchanged.
+   - Dot: 8 pt, green running (soft glow), secondary gray stopped, orange pending (pulse), tertiary checking, red-outlined hollow no response.
+   - A failed last action adds a red line "Start failed (exit 1)" with a "Show Log" button below line 2, `.transition(.opacity)` with the row height animating with `Motion.disclosure`.
+   - Hover: `Color.primary.opacity(0.035)` background across the card width.
+   - Accessibility: the caption carries the row's label "<label>, port <p>, <state word>"; the name and chip are hidden from VoiceOver; the buttons stay separately reachable.
+7. **Footer:** a `.bar` material strip with a hairline above: a gear symbol, the config path (caption, middle truncation), "Reveal Config" (`folder`) and "Open Logs" (`doc.text`) as `.quiet` buttons.
 
 ## Controls
 
@@ -180,7 +205,15 @@ All in a new file `Sources/HumminMenubar/Controls.swift` (add it to the preview 
 
 `ModeChip`: replaces `Picker(.menu)`. It must look exactly like a `.secondary` `HumminButtonStyle` button: neutral fill 24 pt high, radius 7, label "strip" at 12 pt `.medium` in `Color.primary`, then `chevron.up.chevron.down` (8 pt, `.secondary`) trailing the label, same hover and press response. `.menuStyle(.borderlessButton)` does not achieve this (it re-lays out the label: bold text, icon leading, fill 13 px tall). Use whichever of these renders correctly on macOS 14+, verified in the PNG: (a) `Menu` with `.menuStyle(.button)` and `.buttonStyle(HumminButtonStyle(.secondary))`; (b) the chip drawn in SwiftUI with the `Menu` laid over it as the hit target. The menu lists the modes with a checkmark on the current one. Disabled while `pendingMode` is set, with the label showing the pending mode. Accessibility: label "Mode", value the current mode.
 
-`SearchField`: the existing field (magnifying glass, plain `TextField`, clear button) on a `Color.primary.opacity(0.05)` rounded rect (radius 9, continuous). When focused: a 1.5 pt `Color.accentColor.opacity(0.6)` stroke and the fill at 0.03, both animated per Motion. The clear button uses `.buttonStyle(.plain)` with a hover opacity change.
+`SearchField`: magnifying glass, plain `TextField`, clear button, on a `.regularMaterial` rounded rect (radius 10, continuous) with the 0.5 pt card hairline. When focused: a 1.5 pt `Color.accentColor.opacity(0.6)` stroke, animated per Motion. The clear button uses `.buttonStyle(.plain)` with a hover opacity change.
+
+`glassCard()` (view modifier): `.regularMaterial` in a 16 pt continuous rounded rect, clipped, 0.5 pt `Color.primary.opacity(0.12)` stroke, shadow `Color.primary.opacity(0.10)` radius 12 y 4 in light mode only.
+
+`StatusRing(running:total:size:lineWidth:)`: a neutral track (`Color.primary.opacity(0.12)`) with a green arc from 12 o'clock, round caps; the arc animates with `Motion.disclosure` (not under Reduce Motion). Decoration, hidden from VoiceOver: the count is always written next to it.
+
+`Chip(text:)`: 11 pt medium secondary text in a capsule filled `Color.primary.opacity(0.07)`, 8 pt by 2 pt padding.
+
+`GlassBackdrop`: see Layout 0.
 
 ### Motion
 
@@ -212,21 +245,21 @@ Why the old disclosure looked broken, so it does not come back:
 
 ## Preview script
 
-`scripts/preview-window.swift` follows the pattern of `scripts/preview-main.swift`. It builds a `FleetStore` with a canned `CommandRunner` and fixed state (4 hosts, a running row, a pending row, a failed row, a mode row, one expanded host). It renders `FleetView` in an `NSHostingView` inside an offscreen `NSWindow` and captures it with `bitmapImageRepForCachingDisplay(in:)` + `cacheDisplay(in:to:)`. `ImageRenderer` is not used, because it draws AppKit-backed controls (`Picker(.menu)`, `ProgressView`, bordered buttons, `TextField`, `ScrollView`) as placeholders. The capture needs the GUI session: over ssh, run it as a one-shot LaunchAgent in `gui/$(id -u)`. It produces these PNGs:
+`scripts/preview-window.swift` follows the pattern of `scripts/preview-main.swift`. It builds a `FleetStore` with a canned `CommandRunner`, canned telemetry (a full line, RAM only, no answer, no exporter) and fixed state (hosts Mac, Laptop, NAS, HQ, N1, N2, N3 and one not in `hostOrder`, running rows, a pending row, a failed row, a mode row, quant chips, expanded hosts). It compiles `Sources/FleetCore/{Config,Process,FleetModel,Telemetry}.swift` with `FleetStore`, `FleetWindow`, `HostCard`, `HostTelemetryFetcher` and `Controls`. It renders `FleetView` in an `NSHostingView` inside an offscreen `NSWindow` and captures it with `bitmapImageRepForCachingDisplay(in:)` + `cacheDisplay(in:to:)`. `ImageRenderer` is not used, because it draws AppKit-backed controls (`Picker(.menu)`, `ProgressView`, bordered buttons, `TextField`, `ScrollView`) as placeholders. The capture needs the GUI session: over ssh, run it as a one-shot LaunchAgent in `gui/$(id -u)`. It produces these PNGs:
 
 - `window-light.png`
 - `window-dark.png`
 - `window-search.png`
 - `expand-0.png` ... `expand-6.png`: the Mac card collapsed, then `withAnimation(Motion.disclosure)` expands it and the window is captured at about 0, 40, 80, 125, 170, 250 and 400 ms (spin the run loop between captures). The frames show whether the card grows monotonically and the cards below follow without a jump. If the capture does not reflect in-flight animation state (all middle frames equal the first or the last), the script prints that instead of claiming a filmstrip.
 - `collapse-0.png` ... `collapse-6.png`: the same capture for collapsing the expanded Mac card.
-- `search-0.png` ... `search-6.png`: the same capture while the query changes from empty to "99" (cards hide and auto-expand together).
+- `search-0.png` ... `search-6.png`: the same capture while the query changes from empty to "Q4" (cards hide and auto-expand together).
 
 The usage header explains how to compile it with the sources.
 
 ## Verification
 
 - `swift build -c release` with zero warnings.
-- `swift test` green: `rowState` table, `fleetSummary`, `matches`, `mutexSiblings`, `command(for:on:)`, `sortedServers`, and the `Process` pipe-drain and deadline tests.
+- `swift test` green: `rowState` table, `fleetSummary`, `matches`, `mutexSiblings`, `command(for:on:)`, `sortedServers`, the `Process` pipe-drain and deadline tests, and `TelemetryTests` (node_exporter samples for a Raspberry Pi, the NAS and macOS, `hosts.json`, quant and size chips, host order).
 - Preview PNGs reviewed, in light and dark, including the expand frames.
 - `grep -nE 'borderedProminent|\.bordered\b|buttonStyle\(\.link\)|pickerStyle|LazyVStack|move\(edge' Sources/` returns nothing.
 - Install, then `launchctl print gui/$(id -u)/com.hummin.menubar` shows the job running with no crash exit after 10 minutes.

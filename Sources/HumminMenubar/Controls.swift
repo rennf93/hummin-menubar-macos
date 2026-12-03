@@ -13,7 +13,7 @@ private enum Token {
     static let iconButtonSymbol: CGFloat = 13
     static let tileSide: CGFloat = 22
     static let tileRadius: CGFloat = 6
-    static let searchRadius: CGFloat = 9
+    static let searchRadius: CGFloat = 10
     static let neutral = (rest: 0.07, hover: 0.11, pressed: 0.15)
     static let primary = (rest: 0.18, hover: 0.26, pressed: 0.34)
     static let pressScale: CGFloat = 0.96
@@ -29,18 +29,26 @@ private enum Token {
     static let focusOutset: CGFloat = 3
     static let chipChevron: CGFloat = 8
     static let tileChevron: CGFloat = 10
-    static let searchFill = (rest: 0.05, focused: 0.03)
     static let searchStroke = (opacity: 0.6, width: 1.5)
     static let searchGap: CGFloat = 6
-    static let searchPadding = (h: CGFloat(10), v: CGFloat(7))
+    static let searchPadding = (h: CGFloat(12), v: CGFloat(8))
 }
 
-/// Values FleetWindow shares with the controls.
+/// Values the window shares with the controls. Spacing is an 8-pt grid (4 pt for tight pairs).
 enum Look {
-    static let cardRadius: CGFloat = 12
-    static let cardStroke = 0.08
+    static let cardRadius: CGFloat = 16
+    static let cardStroke = 0.12
     static let cardStrokeWidth: CGFloat = 0.5
+    static let cardShadow = (opacity: 0.10, radius: CGFloat(12), y: CGFloat(4)) // light mode only
     static let rowHover = 0.035
+    static let page: CGFloat = 24
+    static let gridGap: CGFloat = 16
+    static let cardPadding: CGFloat = 16
+    static let rowPaddingV: CGFloat = 12
+    static let glyphTile: CGFloat = 32
+    static let glyphTint = 0.12
+    static let ringTrack = 0.12
+    static let chipFill = 0.07
 }
 
 enum Motion {
@@ -52,6 +60,83 @@ enum Motion {
 
 private func neutralFill(hovered: Bool, pressed: Bool = false) -> Color {
     Color.primary.opacity(pressed ? Token.neutral.pressed : hovered ? Token.neutral.hover : Token.neutral.rest)
+}
+
+// ---- glass ---------------------------------------------------------------------------
+
+/// A native translucent card: material fill, 0.5 pt hairline, continuous corners, soft shadow in light mode only.
+private struct GlassCard: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Look.cardRadius, style: .continuous)
+        content
+            .background(.regularMaterial, in: shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(Look.cardStroke), lineWidth: Look.cardStrokeWidth))
+            .shadow(color: scheme == .light ? Color.primary.opacity(Look.cardShadow.opacity) : .clear,
+                    radius: Look.cardShadow.radius, y: Look.cardShadow.y)
+    }
+}
+
+extension View {
+    func glassCard() -> some View { modifier(GlassCard()) }
+}
+
+/// Soft accent glows on the window background, so the card materials have something to blur.
+struct GlassBackdrop: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            if !reduceTransparency {
+                Circle().fill(Color.accentColor.opacity(0.22)).frame(width: 460, height: 460).blur(radius: 110)
+                    .offset(x: -300, y: -240)
+                Circle().fill(Color.accentColor.opacity(0.14)).frame(width: 560, height: 560).blur(radius: 130)
+                    .offset(x: 340, y: 280)
+            }
+        }
+        .clipped()
+        .ignoresSafeArea()
+    }
+}
+
+/// running / total as a green arc on a neutral track. Decoration: the count is always written next to it.
+struct StatusRing: View {
+    let running: Int
+    let total: Int
+    var size: CGFloat = 20
+    var lineWidth: CGFloat = 3
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let fraction = total > 0 ? Double(running) / Double(total) : 0
+        ZStack {
+            Circle().stroke(Color.primary.opacity(Look.ringTrack), lineWidth: lineWidth)
+            Circle().trim(from: 0, to: fraction)
+                .stroke(Color.green, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+        .animation(reduceMotion ? nil : Motion.disclosure, value: fraction)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Small capsule for a quant / size tag, e.g. "9B \u{00B7} Q4_0".
+struct Chip: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8).padding(.vertical, 2)
+            .background(Capsule().fill(Color.primary.opacity(Look.chipFill)))
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
 }
 
 // ---- buttons -----------------------------------------------------------------------
@@ -240,7 +325,8 @@ struct SearchField: View {
             }
         }
         .padding(.horizontal, Token.searchPadding.h).padding(.vertical, Token.searchPadding.v)
-        .background(shape.fill(Color.primary.opacity(focused.wrappedValue ? Token.searchFill.focused : Token.searchFill.rest)))
+        .background(.regularMaterial, in: shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(Look.cardStroke), lineWidth: Look.cardStrokeWidth))
         .overlay(shape.strokeBorder(Color.accentColor.opacity(Token.searchStroke.opacity), lineWidth: Token.searchStroke.width).opacity(focused.wrappedValue ? 1 : 0))
         .animation(Motion.hover, value: focused.wrappedValue)
     }

@@ -33,19 +33,28 @@ final class FleetStore {
     // Anything else displays as "cold" - derived in the view, so rows started
     // before the menubar (or externally) show cold instead of a stale warm.
     private(set) var warmState: [String: String] = [:]
+    // Host telemetry: a host with an exporter is absent until its first fetch lands, then
+    // holds .empty when the exporter did not answer (the card shows "-").
+    private(set) var telemetry: [String: HostTelemetry] = [:]
     var query = ""
     var expandedHosts: Set<String> {
         didSet { UserDefaults.standard.set(Array(expandedHosts).sorted(), forKey: "expandedHosts") }
     }
 
+    let exporters: [String: URL]
     @ObservationIgnored private let runner: CommandRunner
+    @ObservationIgnored private let fetchTelemetry: @Sendable (URL) async -> HostTelemetry?
+    @ObservationIgnored private var telemetryInFlight: Set<String> = []
     @ObservationIgnored private var recheck = false
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var warmTried: Set<String> = []
     @ObservationIgnored private var warmTasks: [String: Task<Void, Never>] = [:]
     private static let checkTTL: TimeInterval = 5
 
-    init(servers: [Server], hostOrder: [String], configPath: String?, configError: String?, runner: CommandRunner) {
+    init(servers: [Server], hostOrder: [String], configPath: String?, configError: String?, runner: CommandRunner,
+         exporters: [String: URL] = [:], fetchTelemetry: @escaping @Sendable (URL) async -> HostTelemetry? = { await HostTelemetryFetcher.fetch($0) }) {
+        self.exporters = exporters
+        self.fetchTelemetry = fetchTelemetry
         self.servers = servers
         self.hostOrder = hostOrder
         self.configPath = configPath
@@ -63,6 +72,7 @@ final class FleetStore {
         }
         if !force, let t = lastCheck, Date().timeIntervalSince(t) < Self.checkTTL { return }
         checking = true
+        refreshTelemetry() // rides the health-check cycle, so it never runs while the window is closed
         let servers = self.servers, runner = self.runner
         DispatchQueue.global(qos: .userInitiated).async {
             let group = DispatchGroup()
@@ -117,6 +127,18 @@ final class FleetStore {
                     }
                     if self.recheck { self.recheck = false; self.refresh(force: true) }
                 }
+            }
+        }
+    }
+
+    private func refreshTelemetry() {
+        for (host, url) in exporters where !telemetryInFlight.contains(host) {
+            telemetryInFlight.insert(host)
+            let fetch = fetchTelemetry
+            Task { [weak self] in
+                let result = await fetch(url)
+                self?.telemetry[host] = result ?? .empty
+                self?.telemetryInFlight.remove(host)
             }
         }
     }

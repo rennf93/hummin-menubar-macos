@@ -96,6 +96,29 @@ final class FleetCoreTests: XCTestCase {
         XCTAssertEqual(Process.runCaptured("/bin/zsh", ["-lc", "echo hi"]).out, "hi\n")
     }
 
+    func testLogRotatesPastTheCap() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let log = dir.appendingPathComponent("x.log").path
+        Process.appendToLog(log, String(repeating: "a", count: Process.logRotateBytes + 1))
+        Process.appendToLog(log, "fresh\n")
+        XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "fresh\n")
+        XCTAssertEqual(try String(contentsOfFile: log + ".old", encoding: .utf8).count, Process.logRotateBytes + 1)
+        Process.appendToLog(log, "more\n")
+        XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "fresh\nmore\n")
+    }
+
+    func testHealthLogKeepsOnlyFailures() throws {
+        let marker = UUID().uuidString
+        let log = Config.logsDirectory + "/hummin-menubar-health.log"
+        Process.runLogged("/bin/zsh", ["-lc", "true ok-\(marker)"], timeout: 10)
+        Process.runLogged("/bin/zsh", ["-lc", "false bad-\(marker)"], timeout: 10)
+        let text = [log, log + ".old"].compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }.joined()
+        XCTAssertFalse(text.contains("ok-\(marker)"))
+        XCTAssertTrue(text.contains("bad-\(marker)"))
+    }
+
     func testDeadlineKills() {
         let start = Date()
         XCTAssertEqual(Process.runLogged("/bin/zsh", ["-lc", "sleep 30"], timeout: 1), -1)

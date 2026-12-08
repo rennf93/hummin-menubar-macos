@@ -56,7 +56,7 @@ extension Process {
         return true
     }
 
-    // Like runCaptured, and writes the health log line exactly as runLogged always has.
+    // Like runCaptured, and writes failures and timeouts to the health log.
     @discardableResult
     public static func runLoggedCaptured(_ cmd: String, _ args: [String], timeout: TimeInterval = 10) -> (exit: Int32, out: String) {
         let log = Config.logsDirectory + "/hummin-menubar-health.log"
@@ -64,7 +64,9 @@ extension Process {
             appendToLog(log, "[\(Int(Date().timeIntervalSince1970))] TIMEOUT after \(Int(timeout))s args=\(args.joined(separator: " "))\n")
             return (-1, "")
         }
-        appendToLog(log, "[\(Int(Date().timeIntervalSince1970))] exit=\(r.exit) args=\(args.joined(separator: " ")) out=\(r.out.prefix(2000))\n")
+        if r.exit != 0 {
+            appendToLog(log, "[\(Int(Date().timeIntervalSince1970))] exit=\(r.exit) args=\(args.joined(separator: " ")) out=\(r.out.prefix(2000))\n")
+        }
         return r
     }
 
@@ -85,7 +87,16 @@ extension Process {
         }
     }
 
+    public static let logRotateBytes = 1_000_000
+
+    // Logs serve the error in front of you, not history: past the cap the file
+    // becomes <path>.old (replacing the previous one) and a new file starts.
     public static func appendToLog(_ path: String, _ text: String) {
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: path))?[.size] as? Int, size > logRotateBytes {
+            try? fm.removeItem(atPath: path + ".old")
+            try? fm.moveItem(atPath: path, toPath: path + ".old")
+        }
         if let fh = FileHandle(forWritingAtPath: path) {
             fh.seekToEndOfFile()
             fh.write(text.data(using: .utf8)!)

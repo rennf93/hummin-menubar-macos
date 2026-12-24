@@ -330,6 +330,18 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertEqual(makeStore(servers).recent.map(\.id), ["b", "a"]) // kept between launches
     }
 
+    func testTheStopAllQuestionGoesWithItsPage() {
+        let ui = WindowState()
+        ui.asking = true
+        ui.query = "" // the text field writes back what it had
+        XCTAssertTrue(ui.asking)
+        ui.query = "q"
+        XCTAssertFalse(ui.asking)
+        ui.asking = true
+        ui.page = .models
+        XCTAssertFalse(ui.asking)
+    }
+
     func testAHostIsOfflineOnlyWhenItsSensorIsSilentToo() async {
         let a = srv("a", host: "NAS"), b = srv("b", host: "NAS"), url = URL(string: "http://nas.local:9100")!
         for id in ["a", "b"] { runner.set("health \(id)", exit: 255) }

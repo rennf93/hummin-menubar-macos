@@ -137,7 +137,7 @@ MainActor.assumeIsolated {
     page("offline", store) { $0.page = .host("N2") }
     page("problems", store) { $0.page = .problems }
     page("search", store) { $0.query = "q4" }
-    page("narrow", store, (760, 480)) { $0.selected = "ornith 1.5 35b"; $0.asking = true }
+    page("narrow", store, (760, 508)) { $0.selected = "ornith 1.5 35b"; $0.asking = true }
     page("error", makeStore([], error: "Config not found. Create ~/.config/hummin-menubar/servers.json")) { _ in }
 
     // ---- bird panel --------------------------------------------------------------------

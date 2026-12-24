@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         store.setVisible(.panel, true)
     }
 
-    func popoverDidClose(_ _: Notification) {
+    func popoverWillClose(_ _: Notification) {
         panel = nil
         panelClosedAt = Date()
         store.setVisible(.panel, false)
@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
     private func makeWindow() -> NSWindow {
         let hosting = NSHostingController(rootView: FleetView(store: store, ui: ui, onClose: { [weak self] in self?.window?.close() }))
-        hosting.sizingOptions = []
+        hosting.sizingOptions = [.minSize] // FleetView knows it; a contentMinSize set here is lost at the first layout
         let size = NSSize(width: 1120, height: 720)
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -95,7 +95,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.setContentSize(size)
-        w.contentMinSize = NSSize(width: 760, height: 480)
         w.center()
         // new autosave name: the sidebar layout has its own default size
         w.setFrameAutosaveName("HumminFleetWindowSidebar")
@@ -118,7 +117,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         store.setVisible(.window, w.occlusionState.contains(.visible))
     }
 
-    func windowWillClose(_ _: Notification) { store.setVisible(.window, false) }
+    func windowWillClose(_ _: Notification) {
+        ui.asking = false
+        store.setVisible(.window, false)
+    }
 
     // ---- main menu (key equivalents in an accessory app) ------------------------------------
 
@@ -165,7 +167,10 @@ let (loadedServers, loadedHostOrder, loadedPath, configError): ([Server], [Strin
     case .success(let (config, path)):
         Process.appendToLog(Config.logsDirectory + "/hummin-menubar.log",
             "[\(Int(Date().timeIntervalSince1970))] loaded \(config.servers.count) servers from \(path)\n")
-        return (sortedServers(config), config.hostOrder, path, nil)
+        let repeated = Set(repeatedIDs(config.servers)).sorted()
+        var seen = Set<String>()
+        return (sortedServers(config).filter { seen.insert($0.id).inserted }, config.hostOrder, path,
+                repeated.isEmpty ? nil : "servers.json uses an id more than once (\(repeated.joined(separator: ", "))). Only one server per id is shown.")
     case .failure(let error):
         return ([], [], nil, error.localizedDescription)
     }

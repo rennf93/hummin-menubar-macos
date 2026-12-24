@@ -25,7 +25,7 @@ struct BirdPanel: View {
                 StopAllQuestion(store: store, servers: on.map(\.server)) { asking = false }.padding(.horizontal, 14).padding(.bottom, 8)
             }
             if store.configError != nil {
-                Text("servers.json could not be loaded. The window says why.").font(Look.small).foregroundStyle(Look.bad)
+                Text("servers.json has a problem. The window says which.").font(Look.small).foregroundStyle(Look.bad)
                     .padding(.horizontal, 14).padding(.bottom, 10)
             }
             ScrollView { rows(on) }
@@ -45,6 +45,7 @@ struct BirdPanel: View {
             .buttonStyle(.plain)
         }
         .frame(width: 320)
+        .onChange(of: on.isEmpty) { asking = false }
         .tint(Look.accent)
     }
 

@@ -53,9 +53,12 @@ struct PageBody: View {
         if ui.searching || ui.page == .models {
             ModelsPage(store: store, ui: ui)
         } else {
+            let scope = ui.stopAllScope(store)
+            if ui.asking, let scope { // above the page, so it is in sight wherever the page is scrolled to
+                StopAllQuestion(store: store, servers: scope) { ui.asking = false }.padding(.horizontal, Look.page).padding(.top, Look.page)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if ui.asking, let scope = ui.stopAllScope(store) { StopAllQuestion(store: store, servers: scope) { ui.asking = false } }
                     switch ui.page {
                     case .running, .models: RunningPage(store: store, ui: ui)
                     case .problems: ProblemsPage(store: store, ui: ui)
@@ -65,6 +68,7 @@ struct PageBody: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Look.page)
             }
+            .onChange(of: scope == nil) { if scope == nil { ui.asking = false } }
         }
     }
 }

@@ -58,7 +58,7 @@ public func webAnswer(error: Error) -> CheckAnswer {
         next = e.userInfo[NSUnderlyingErrorKey] as? NSError
     }
     let silent = [ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH, ENETUNREACH, ENETDOWN].contains(posix ?? 0)
-        || (top.domain == NSURLErrorDomain && [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+        || (top.domain == NSURLErrorDomain && [NSURLErrorTimedOut, NSURLErrorCancelled, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
                                                NSURLErrorNotConnectedToInternet].contains(top.code))
     return CheckAnswer(silent ? .noResponse : .down, "\(top.domain) \(top.code)" + (posix.map { " posix \($0)" } ?? ""))
 }
@@ -91,8 +91,15 @@ public final class WebProber: NSObject, URLSessionTaskDelegate, @unchecked Senda
     }
 
     public func run(_ check: WebCheck) async -> CheckAnswer {
+        let request = Task { try await session.data(for: URLRequest(url: check.url, timeoutInterval: check.timeout)) }
+        // curl's -m covers the whole request; URLRequest's timeout only the silence between two packets
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(check.timeout))
+            request.cancel()
+        }
+        defer { deadline.cancel() }
         do {
-            let (_, response) = try await session.data(for: URLRequest(url: check.url, timeoutInterval: check.timeout))
+            let (_, response) = try await request.value
             return webAnswer(status: (response as? HTTPURLResponse)?.statusCode ?? 0, for: check)
         } catch {
             return webAnswer(error: error)

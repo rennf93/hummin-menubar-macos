@@ -76,7 +76,7 @@ struct FleetView: View {
             .frame(width: Look.details)
             .background(Look.window)
             .overlay(alignment: .leading) { Rectangle().fill(Look.hairline).frame(width: 0.5) }
-            .transition(.move(edge: .trailing))
+            .transition(reduceMotion ? .opacity.animation(Motion.hover) : .move(edge: .trailing))
     }
 
     // Hidden buttons, so the keys work wherever focus is.

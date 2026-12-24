@@ -13,8 +13,9 @@ extension Process {
     // pool - that froze the whole menu once (64 hung ssh checks, Oct 2026).
     // Output is drained while the process runs: a child writing more than the
     // 64 KB pipe buffer would otherwise block until the deadline killed it.
-    // Returns nil on launch failure or timeout.
-    private static func execute(_ cmd: String, _ args: [String], timeout: TimeInterval) -> (exit: Int32, out: String)? {
+    // exit -1 = launch failure, or timed out (with the output so far).
+    @discardableResult
+    public static func runCaptured(_ cmd: String, _ args: [String], timeout: TimeInterval = 8) -> (exit: Int32, out: String) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd)
         p.arguments = args
@@ -29,16 +30,11 @@ extension Process {
             if d.isEmpty { h.readabilityHandler = nil; eof.signal() } else { box.append(d) }
         }
         defer { reader.readabilityHandler = nil; try? reader.close() }
-        do { try p.run() } catch { return nil }
-        guard waitWithDeadline(p, timeout) else { return nil }
+        do { try p.run() } catch { return (-1, error.localizedDescription) }
+        guard waitWithDeadline(p, timeout) else { return (-1, box.text) }
         // Grandchildren may keep the pipe open; do not wait for them for long.
         _ = eof.wait(timeout: .now() + 1)
         return (p.terminationStatus, box.text)
-    }
-
-    @discardableResult
-    public static func runCaptured(_ cmd: String, _ args: [String], timeout: TimeInterval = 8) -> (exit: Int32, out: String) {
-        execute(cmd, args, timeout: timeout) ?? (-1, "")
     }
 
     @discardableResult

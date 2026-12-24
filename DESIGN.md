@@ -45,7 +45,7 @@ Swift tools 5.9, macOS 14, no dependencies.
 
 ## Actions
 
-- Start and Restart stop the other servers of the mutex group first (25 s each), wait 2 s, then run (25 s).
+- Start and Restart stop the other servers of the mutex group first (25 s each, their rows say Stopping), wait 2 s, then run (25 s). A start of one of them that is still running is waited for, then stopped.
 - Stop works while a start or restart is still running. Its command follows as soon as the other returns, and a start that has not run its command yet is skipped.
 - `hummin-menubar-actions.log` has one line per action, `[HH:mm:ss] id start exit=0 cmd=...`; the output of a failed one follows, indented. `hummin-menubar-health.log` has one line when a server's state changes. Each log is capped at 1 MB plus one old file.
 - "Used recently" is the last ten servers used from the app (`recentServers` in UserDefaults), filled from the actions log on first launch.
@@ -58,7 +58,7 @@ The panel (320 pt, a transient popover): the number running, Stop all, a row wit
 
 ## Window
 
-1120 x 720 at first, at least 760 x 480. Three parts: sidebar (196 pt), page, details (300 pt; under 1000 pt of width they slide over the page).
+1120 x 720 at first, at least 760 x 508. Three parts: sidebar (196 pt), page, details (300 pt; under 1000 pt of width they slide over the page).
 
 - **Sidebar:** Running, All models, Needs a look (only when something failed), then the hosts with how many are on, memory and temperature. Config and Logs open the Finder.
 - **Running:** a card per server that is on, then the last five used.

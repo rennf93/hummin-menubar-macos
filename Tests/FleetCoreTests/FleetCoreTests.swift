@@ -58,6 +58,7 @@ final class FleetCoreTests: XCTestCase {
         XCTAssertEqual(failure(of: .stop, exit: 3, out: " \n").text, "Stop failed (exit 3)")
         XCTAssertEqual(failure(of: .restart, exit: -1, out: "").text, "Restart timed out")
         XCTAssertEqual(failure(of: .start, exit: 1, out: String(repeating: "x", count: 5000)).text.count, "Start failed (exit 1): ".count + 200)
+        XCTAssertEqual(failure(of: .start, exit: 1, out: String(repeating: "x", count: 5000)).details.count, 2000)
     }
 
     // ---- filter, siblings, commands, ordering ------------------------------
@@ -67,6 +68,11 @@ final class FleetCoreTests: XCTestCase {
         for q in ["qwen", "QWEN", "mac-q", "nas", "9998", "999", "27b", ""] { XCTAssertTrue(matches(s, query: q), q) }
         XCTAssertFalse(matches(s, query: "ornith"))
         XCTAssertFalse(matches(srv("x"), query: "9"))
+    }
+
+    func testRepeatedIDs() {
+        XCTAssertEqual(repeatedIDs([srv("a"), srv("b"), srv("a"), srv("a")]), ["a", "a"])
+        XCTAssertEqual(repeatedIDs([srv("a"), srv("b")]), [])
     }
 
     func testMutexSiblings() {
@@ -114,7 +120,9 @@ final class FleetCoreTests: XCTestCase {
 
     func testDeadlineKills() {
         let start = Date()
-        XCTAssertEqual(Process.runCaptured("/bin/sh", ["-c", "sleep 30"], timeout: 0.1).exit, -1)
+        let r = Process.runCaptured("/bin/sh", ["-c", "echo waiting for ssh; sleep 30"], timeout: 0.2)
+        XCTAssertEqual(r.exit, -1)
+        XCTAssertEqual(r.out, "waiting for ssh\n") // what it said before the deadline is the reason to show
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 }

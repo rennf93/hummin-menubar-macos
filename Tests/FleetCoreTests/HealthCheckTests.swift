@@ -1,4 +1,4 @@
-import FleetCore
+@testable import FleetCore
 import Network
 import XCTest
 
@@ -83,6 +83,11 @@ final class HealthCheckTests: XCTestCase {
             c.start(queue: .global())
             c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
                 let path = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
+                if path == "/trickle" { // never silent for long, never done
+                    c.send(content: Data("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n".utf8), completion: .idempotent)
+                    for i in 1...6 { DispatchQueue.global().asyncAfter(deadline: .now() + Double(i) * 0.1) { c.send(content: Data("x".utf8), completion: .idempotent) } }
+                    return
+                }
                 let status = path == "/moved" ? "302 Found\r\nLocation: /missing" : path == "/load/health" ? "503 Loading" : path == "/health" ? "200 OK" : "404 Not Found"
                 c.send(content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in c.cancel() })
             }
@@ -100,6 +105,8 @@ final class HealthCheckTests: XCTestCase {
             let result = try await answer(path, port: port)
             XCTAssertEqual(result, expected, path)
         }
+        let trickle = await prober.run(WebCheck(url: URL(string: "http://127.0.0.1:\(port)/trickle")!, timeout: 0.25, failOnHTTPError: true))
+        XCTAssertEqual(trickle, CheckAnswer(.noResponse, "NSURLErrorDomain -999"))
         listener.cancel()
         let refused = try await answer("/health", port: 1) // nothing listens on tcpmux
         XCTAssertEqual(refused, .down)

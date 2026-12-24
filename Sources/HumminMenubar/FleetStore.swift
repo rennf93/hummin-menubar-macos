@@ -79,6 +79,7 @@ final class FleetStore {
     @ObservationIgnored private var flushScheduled = false
     /// Counts what we did to a server. An answer asked for under an older turn is out of date and dropped.
     @ObservationIgnored private var turns: [String: Int] = [:]
+    @ObservationIgnored private var modeTurns: [String: Int] = [:]
     @ObservationIgnored private var actionTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var telemetryInFlight: Set<String> = []
     @ObservationIgnored private var launchTelemetryPending = true // the one fetch at launch
@@ -159,7 +160,7 @@ final class FleetStore {
     }
 
     private func runRound() async {
-        let runner = self.runner, prober = WebProber(), turns = self.turns
+        let runner = self.runner, prober = WebProber(), turns = self.turns, modeTurns = self.modeTurns
         await withTaskGroup(of: (String, Answer).self) { group in
             for server in servers {
                 group.addTask { (server.id, .health(await Self.check(server, runner, prober))) }
@@ -172,7 +173,8 @@ final class FleetStore {
                 }
             }
             for await (id, answer) in group {
-                inbox.append((id, turns[id] ?? 0, answer))
+                if case .mode = answer { inbox.append((id, modeTurns[id] ?? 0, answer)) }
+                else { inbox.append((id, turns[id] ?? 0, answer)) }
                 scheduleFlush()
             }
         }
@@ -203,11 +205,12 @@ final class FleetStore {
     private func flush() {
         flushScheduled = false
         var checks = self.checks, modes = self.modes
-        for (id, turn, answer) in inbox where turn == turns[id] ?? 0 {
+        for (id, turn, answer) in inbox {
             guard case .health(let answer) = answer else {
-                if case .mode(let mode) = answer { modes[id] = mode }
+                if case .mode(let mode) = answer, turn == modeTurns[id] ?? 0 { modes[id] = mode }
                 continue
             }
+            guard turn == turns[id] ?? 0 else { continue }
             if checks[id] != answer.result {
                 Self.log("health", "[\(Int(now().timeIntervalSince1970))] \(id) \(checks[id]?.rawValue ?? "new") -> \(answer.result.rawValue) (\(answer.detail))")
                 checks[id] = answer.result
@@ -252,6 +255,8 @@ final class FleetStore {
         }
     }
 
+    var isPolling: Bool { timer != nil }
+
     /// Checks run every 5 s while the window or the panel is visible.
     func setVisible(_ surface: Surface, _ isVisible: Bool) {
         if isVisible { visible.insert(surface) } else { visible.remove(surface) }
@@ -272,32 +277,27 @@ final class FleetStore {
     func perform(_ action: ServerAction, on server: Server) {
         let id = server.id
         if let current = pending[id], action != .stop || current == .stop { return }
-        let turn = nextTurn(id)
-        pending[id] = action
+        // Resource-sharers are exclusive: the others in the group stop first, and their rows say so.
+        let siblings = action == .stop ? [] : facts[id]?.siblings ?? []
+        let turn = begin(action, on: server)
+        let stops = siblings.map { ($0, begin(isOn($0) ? .stop : nil, on: $0)) }
         problems[id] = nil
-        startedAt[id] = nil
         recentIDs = pushRecent(id, onto: recentIDs)
         defaults.set(recentIDs, forKey: Self.recentKey)
-        if action == .stop { cancelWarmup(server) }
-        let siblings = action == .stop ? [] : facts[id]?.siblings ?? []
-        for other in siblings { startedAt[other.id] = nil; cancelWarmup(other) }
-        let cmd = command(for: action, on: server), runner = self.runner, previous = actionTasks[id]
+        let cmd = command(for: action, on: server), runner = self.runner
+        let running = ([server] + siblings).compactMap { actionTasks[$0.id] }
         actionTasks[id] = Task {
-            await previous?.value
-            // Resource-sharers are exclusive: stop the others in the group first.
-            for other in siblings { _ = await Self.shell(runner, other.down, timeout: 25) }
-            if !siblings.isEmpty { try? await Task.sleep(for: settle) }
+            for task in running { await task.value }
+            for (other, turn) in stops {
+                _ = await Self.shell(runner, other.down, timeout: 25)
+                if pending[other.id] == .stop, await end(other, turn: turn) { flush() }
+            }
+            if !stops.isEmpty { try? await Task.sleep(for: settle) }
             guard turns[id] == turn else { return } // stopped before it began
             let r = await Self.shell(runner, cmd, timeout: 25)
             let problem = r.exit == 0 ? nil : failure(of: action, exit: r.exit, out: r.out)
             Self.logAction("\(id) \(action.rawValue) exit=\(r.exit) cmd=\(cmd)", output: problem?.details)
-            // one check of its own, so the row goes from "Stopping..." to the truth without showing the old state again
-            let prober = WebProber()
-            let answer = await Self.check(server, runner, prober)
-            prober.finish()
-            guard turns[id] == turn else { return } // a Stop follows and settles the row
-            inbox.append((id, nextTurn(id), .health(answer)))
-            pending[id] = nil
+            guard await end(server, turn: turn) else { return } // a Stop follows and settles the row
             problems[id] = problem
             if problem == nil, action != .stop {
                 startedAt[id] = now()
@@ -306,6 +306,26 @@ final class FleetStore {
             flush()
             refresh(force: true)
         }
+    }
+
+    /// From here on only this action speaks for the server: older answers, waits and warm-ups no longer count.
+    private func begin(_ action: ServerAction?, on server: Server) -> Int {
+        cancelWarmup(server)
+        startedAt[server.id] = nil
+        pending[server.id] = action
+        return nextTurn(server.id)
+    }
+
+    /// One check of its own, so the row goes from "Stopping..." to the truth without showing the old state again.
+    /// false when another action took over meanwhile.
+    private func end(_ server: Server, turn: Int) async -> Bool {
+        let prober = WebProber()
+        let answer = await Self.check(server, runner, prober)
+        prober.finish()
+        guard turns[server.id] == turn else { return false }
+        inbox.append((server.id, nextTurn(server.id), .health(answer)))
+        pending[server.id] = nil
+        return true
     }
 
     func stopAll(_ servers: [Server]) {
@@ -322,7 +342,7 @@ final class FleetStore {
         Task {
             let r = await Self.shell(runner, cmd, timeout: 10)
             Self.logAction("\(id) mode=\(mode) exit=\(r.exit) cmd=\(cmd)", output: r.exit == 0 ? nil : outputTail(r.out, lines: 12))
-            _ = nextTurn(id)
+            modeTurns[id, default: 0] += 1
             if r.exit == 0 { modes[id] = mode } // until the forced round lands
             pendingMode[id] = nil
             refresh(force: true)

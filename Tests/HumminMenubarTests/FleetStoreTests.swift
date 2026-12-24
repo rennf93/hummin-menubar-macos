@@ -7,29 +7,33 @@ import XCTest
 private final class CannedRunner: CommandRunner, @unchecked Sendable {
     private let lock = NSLock()
     private var answers: [String: (Int32, String)] = [:]
-    private var gates: [String: DispatchSemaphore] = [:]
+    private var gates: [String: DispatchSemaphore] = [:] // for the next call
+    private var held: [String: DispatchSemaphore] = [:]  // of the call that waits now
     private var log: [String] = []
     private var reached: [String: XCTestExpectation] = [:]
 
     func set(_ command: String, exit: Int32, out: String = "") { lock.withLock { answers[command] = (exit, out) } }
-    /// Fulfilled when the command starts; it then waits for `open`.
+    /// Holds the next call of the command back until `open`. Its answer is the one set when it began.
     func hold(_ command: String) -> XCTestExpectation {
         let e = XCTestExpectation(description: command)
         e.assertForOverFulfill = false
         lock.withLock { gates[command] = DispatchSemaphore(value: 0); reached[command] = e }
         return e
     }
-    func open(_ command: String) { lock.withLock { gates.removeValue(forKey: command) }?.signal() }
+    func open(_ command: String) { lock.withLock { held.removeValue(forKey: command) }?.signal() }
     var actions: [String] { lock.withLock { log.filter { !$0.hasPrefix("health") } } }
+    var checks: Int { lock.withLock { log.filter { $0.hasPrefix("health") }.count } }
 
     func run(_ command: String, timeout: TimeInterval) -> (exit: Int32, out: String) {
-        let (gate, started) = lock.withLock { () -> (DispatchSemaphore?, XCTestExpectation?) in
+        let (gate, started, answer) = lock.withLock { () -> (DispatchSemaphore?, XCTestExpectation?, (Int32, String)?) in
             log.append(command)
-            return (gates[command], reached[command])
+            let gate = gates.removeValue(forKey: command)
+            if let gate { held[command] = gate }
+            return (gate, gate == nil ? nil : reached[command], answers[command])
         }
         started?.fulfill()
         gate?.wait()
-        return lock.withLock { answers[command] } ?? (0, "")
+        return answer ?? (0, "")
     }
 }
 
@@ -64,9 +68,13 @@ final class FleetStoreTests: XCTestCase {
     private func word(_ store: FleetStore, _ server: Server) -> String { store.info(server).state.stateWord }
 
     /// Returns once the condition holds, re-checking whenever something it read changes.
-    private func until(_ condition: @MainActor () -> Bool) async {
+    private func until(line: UInt = #line, _ condition: @MainActor () -> Bool) async {
         while !condition() {
-            await withCheckedContinuation { done in withObservationTracking { _ = condition() } onChange: { done.resume() } }
+            let changed = XCTestExpectation(description: "change")
+            withObservationTracking { _ = condition() } onChange: { changed.fulfill() }
+            guard await XCTWaiter().fulfillment(of: [changed], timeout: 5) == .completed else {
+                return XCTFail("still waiting after 5 s", line: line)
+            }
         }
     }
     private func round(_ store: FleetStore) async {
@@ -145,36 +153,83 @@ final class FleetStoreTests: XCTestCase {
     }
 
     func testAnAnswerFromBeforeAnActionIsDropped() async {
-        let a = srv("a"), b = srv("b"), store = makeStore([a, b])
+        let a = srv("a"), store = makeStore([a])
         await round(store)
         let stale = runner.hold("health a") // asked while a still ran
         store.refresh(force: true)
         await fulfillment(of: [stale], timeout: 5)
-        let held = runner.hold("down a")
-        store.perform(.stop, on: a)
-        await fulfillment(of: [held], timeout: 5)
-        runner.open("health a") // "up", from before the stop
-        await until { !store.checking }
         runner.set("health a", exit: 1)
-        runner.open("down a")
-        var words: [String] = []
-        await until { words.append(word(store, a)); return store.pending["a"] == nil }
-        XCTAssertFalse(words.contains("Running"), "\(words)")
+        store.perform(.stop, on: a)
+        await until { store.pending["a"] == nil }
         XCTAssertEqual(word(store, a), "Stopped")
-        await until { !store.checking }
+        runner.open("health a") // answers "up", from before the stop
+        var words: [String] = []
+        await until { words.append(word(store, a)); return !store.checking }
+        XCTAssertEqual(Set(words), ["Stopped"])
     }
 
-    func testAMutexStartTakesTheOtherOffLoading() async {
+    func testAMutexStartStopsTheOthersAndTheirRowsSaySo() async {
+        let a = srv("a", group: "gpu"), b = srv("b", group: "gpu"), c = srv("c", group: "gpu"), store = makeStore([a, b, c])
+        runner.set("health a", exit: 1); runner.set("health c", exit: 1)
+        await round(store)
+        XCTAssertEqual(store.info(a).alsoStops, ["b", "c"])
+        XCTAssertEqual(store.info(a).stopsNow, ["b"])
+        let stopping = runner.hold("down b"), starting = runner.hold("up a")
+        store.perform(.start, on: a)
+        await fulfillment(of: [stopping], timeout: 5)
+        XCTAssertEqual([a, b, c].map { word(store, $0) }, ["Starting...", "Stopping...", "Stopped"])
+        runner.set("health b", exit: 1)
+        runner.open("down b")
+        await fulfillment(of: [starting], timeout: 5)
+        XCTAssertEqual([a, b, c].map { word(store, $0) }, ["Starting...", "Stopped", "Stopped"])
+        runner.open("up a")
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertEqual(runner.actions, ["down b", "down c", "up a"])
+    }
+
+    func testStartingASiblingWaitsForARunningStartAndTakesOver() async {
         let a = srv("a", group: "gpu"), b = srv("b", group: "gpu"), store = makeStore([a, b])
         runner.set("health a", exit: 1); runner.set("health b", exit: 1)
-        store.perform(.start, on: b)
-        await until { store.pending["b"] == nil && !store.checking }
-        XCTAssertEqual(word(store, b), "Loading...")
-        XCTAssertEqual(store.info(a).stopsNow, ["b"])
+        let starting = runner.hold("up a")
         store.perform(.start, on: a)
-        XCTAssertEqual(word(store, b), "Stopped")
+        await fulfillment(of: [starting], timeout: 5)
+        store.perform(.start, on: b)
+        await round(store) // long enough for a "down a" that does not wait
+        XCTAssertEqual(runner.actions, ["down b", "up a"])
+        XCTAssertEqual([a, b].map { word(store, $0) }, ["Stopping...", "Starting..."])
+        runner.open("up a")
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertEqual(runner.actions, ["down b", "up a", "down a", "up b"]) // never both up
+        XCTAssertEqual([a, b].map { word(store, $0) }, ["Stopped", "Loading..."])
+    }
+
+    func testAModeChangeDuringAnActionLeavesTheActionAlone() async {
+        let a = Server(id: "a", label: "a", host: "Mac", up: "up a", down: "down a", health: "health a", modes: ["all", "off"], modeGet: "mode", modeSet: "set {mode}")
+        let store = makeStore([a])
+        await round(store)
+        let stopping = runner.hold("down a")
+        store.perform(.stop, on: a)
+        await fulfillment(of: [stopping], timeout: 5)
+        store.setMode("off", on: a)
+        await until { store.pendingMode["a"] == nil }
+        XCTAssertEqual(word(store, a), "Stopping...")
+        runner.set("health a", exit: 1)
+        runner.open("down a")
         await until { store.pending["a"] == nil && !store.checking }
-        XCTAssertEqual(store.info(b).alsoStops, ["a"])
+        XCTAssertEqual(word(store, a), "Stopped")
+    }
+
+    func testWindowAndPanelShareOneClock() async {
+        let store = makeStore([srv("a")])
+        store.setVisible(.window, true)
+        store.setVisible(.window, true) // showing it and its occlusion change both report
+        store.setVisible(.panel, true)
+        await until { !store.checking }
+        XCTAssertEqual(runner.checks, 1)
+        store.setVisible(.window, false)
+        XCTAssertTrue(store.isPolling)
+        store.setVisible(.panel, false)
+        XCTAssertFalse(store.isPolling)
     }
 
     func testAFailedActionShowsItsLastLineUntilTheNextOne() async throws {

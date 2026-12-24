@@ -73,7 +73,7 @@ instead of a shell. Everything else runs in your login shell as written.
 | Field | Meaning |
 |---|---|
 | `hostOrder` | order of the hosts in the sidebar |
-| `servers[].id` | stable identifier (used in logs) |
+| `servers[].id` | stable, unique identifier (used in logs); a repeated one is reported in the window |
 | `servers[].label` | model name; servers with the same label are one model on several hosts |
 | `servers[].host` | host name; hosts that are not in `hostOrder` come last |
 | `servers[].port` | optional; omit for non-network rows |

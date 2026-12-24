@@ -87,7 +87,7 @@ public func outputTail(_ out: String, lines: Int) -> String {
 public func failure(of action: ServerAction, exit: Int32, out: String) -> RowProblem {
     let last = outputTail(out, lines: 1)
     let what = action.rawValue.capitalized + (exit == -1 ? " timed out" : " failed (exit \(exit))")
-    return RowProblem(action: action, text: what + (last.isEmpty ? "" : ": \(last.prefix(200))"), details: outputTail(out, lines: 12))
+    return RowProblem(action: action, text: what + (last.isEmpty ? "" : ": \(last.prefix(200))"), details: String(outputTail(out, lines: 12).suffix(2000)))
 }
 
 public func sortedServers(_ config: MenubarConfig) -> [Server] {
@@ -98,6 +98,12 @@ public func sortedServers(_ config: MenubarConfig) -> [Server] {
         if ah != bh { return ah < bh }
         return a.label.localizedCaseInsensitiveCompare(b.label) == .orderedAscending
     }
+}
+
+/// The rows whose id is already taken. A row is found by its id, so the app shows only the first one with it.
+public func repeatedIDs(_ servers: [Server]) -> [String] {
+    var seen = Set<String>()
+    return servers.map(\.id).filter { !seen.insert($0).inserted }
 }
 
 public func mutexSiblings(of server: Server, in servers: [Server]) -> [Server] {

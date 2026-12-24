@@ -135,7 +135,7 @@ struct RunningCard: View, Equatable {
             HStack(spacing: 9) {
                 StateDot(info: info)
                 Button(action: open) { Text(info.name).font(Look.name).lineLimit(1) }.buttonStyle(.plain).help(info.server.label)
-                    .accessibilityLabel("\(info.server.label), \(info.state.stateWord)")
+                    .accessibilityLabel("\(info.server.label) on \(info.server.host), \(info.state.stateWord)")
                 Spacer(minLength: 4)
                 Tag(info: info)
             }
@@ -257,7 +257,7 @@ struct ModelRow: View, Equatable {
                 Button(action: open) {
                     HStack(spacing: 6) {
                         StateDot(info: info, size: 7)
-                        Text(info.server.host + (repeated(info) ? " :\(info.server.port ?? 0)" : ""))
+                        Text(info.server.host + (repeated(info) ? " " + (info.server.port.map { ":\($0)" } ?? info.id) : ""))
                             .font(.system(size: 12, weight: running ? .medium : .regular))
                             .foregroundStyle(running ? Look.goodText : Color.secondary)
                     }

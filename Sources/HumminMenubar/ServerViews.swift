@@ -61,6 +61,7 @@ struct StateDot: View {
             .accessibilityHidden(true)
         if info.isOn, info.state.phase != .running, !reduceMotion {
             dot.phaseAnimator([0.35, 1.0]) { v, o in v.opacity(o) } animation: { _ in .easeInOut(duration: 0.8) }
+                .geometryGroup() // else the pulse also animates the dot's position after a layout change
         } else {
             dot
         }
@@ -217,7 +218,7 @@ extension View {
     func listRow(selected: Bool, hovered: Binding<Bool>, open: @escaping () -> Void) -> some View {
         padding(.horizontal, 12).padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .background(selected ? Look.selected : hovered.wrappedValue ? Look.fill : .clear)
+            .background(Rectangle().fill(selected ? Look.selected : hovered.wrappedValue ? Look.fill : .clear))
             .contentShape(Rectangle())
             .onTapGesture(perform: open)
             .onHover { hovered.wrappedValue = $0 }

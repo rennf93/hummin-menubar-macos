@@ -29,17 +29,20 @@ extension WindowState {
 
     /// What "Stop all" would stop here; nil where the button has no place.
     func stopAllScope(_ store: FleetStore) -> [Server]? {
-        if searching { return nil }
-        switch page {
-        case .running: return store.servers.filter(store.isOn)
-        case .host(let host):
-            let on = (store.serversByHost[host] ?? []).filter(store.isOn)
-            return on.isEmpty ? nil : on
-        case .models, .problems: return nil
-        }
+        if searching || page == .models || page == .problems { return nil }
+        let on = (pageHost.map { store.serversByHost[$0] ?? [] } ?? store.servers).filter(store.isOn)
+        return on.isEmpty ? nil : on
     }
 
     func open(_ server: Server) { selected = modelID(server) }
+
+    /// Selects the next or previous model on the page.
+    func move(_ step: Int, in store: FleetStore) {
+        let ids = shownModels(store)
+        guard !ids.isEmpty else { return }
+        let at = selected.flatMap(ids.firstIndex(of:))
+        selected = ids[min(max(at.map { $0 + step } ?? (step > 0 ? 0 : ids.count - 1), 0), ids.count - 1)]
+    }
 }
 
 struct PageBody: View {
@@ -59,6 +62,7 @@ struct PageBody: View {
                     case .host(let host): HostPage(store: store, ui: ui, host: host).id(host)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Look.page)
             }
         }
@@ -167,7 +171,7 @@ private struct HostPage: View {
 
     var body: some View {
         let servers = store.serversByHost[host] ?? []
-        let running = servers.filter { store.checks[$0.id] == .up }.count
+        let running = servers.filter(store.isOn).count
         VStack(alignment: .leading, spacing: 22) {
             if store.isOffline(host) {
                 Note(text: "This host is not answering. Starting a server only works if its start command can still reach it.")

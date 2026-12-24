@@ -84,8 +84,8 @@ struct FleetView: View {
         ZStack {
             Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command)
             Button("Search") { searchFocused = true }.keyboardShortcut("/", modifiers: []).disabled(searchFocused)
-            Button("Next") { move(1) }.keyboardShortcut(.downArrow, modifiers: [])
-            Button("Previous") { move(-1) }.keyboardShortcut(.upArrow, modifiers: [])
+            Button("Next") { ui.move(1, in: store) }.keyboardShortcut(.downArrow, modifiers: [])
+            Button("Previous") { ui.move(-1, in: store) }.keyboardShortcut(.upArrow, modifiers: [])
             Button("Back") {
                 if ui.searching { ui.query = "" } else if ui.asking { ui.asking = false }
                 else if ui.selected != nil { ui.selected = nil } else { onClose() }
@@ -95,15 +95,8 @@ struct FleetView: View {
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private func move(_ step: Int) {
-        let ids = ui.shownModels(store)
-        guard !ids.isEmpty else { return }
-        let at = ui.selected.flatMap(ids.firstIndex(of:))
-        ui.selected = ids[min(max(at.map { $0 + step } ?? (step > 0 ? 0 : ids.count - 1), 0), ids.count - 1)]
-    }
-
     private func banner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Look.bad)
             Text(message).font(Look.small).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             Button("Open Config Folder") { NSWorkspace.shared.open(configFolder(store)) }.buttonStyle(.plainGray)
@@ -140,7 +133,7 @@ private struct TopBar: View {
             Spacer(minLength: 0)
             // fixed slot: the spinner must not push the search field
             ZStack { if store.checking { ProgressView().controlSize(.small) } }.frame(width: 16, height: 16)
-            SearchField(text: $ui.query, focused: searchFocused).frame(minWidth: 130, maxWidth: 200)
+            SearchField(text: $ui.query, focused: searchFocused) { ui.move($0, in: store) }.frame(minWidth: 130, maxWidth: 200)
             if let scope = ui.stopAllScope(store) {
                 Button("Stop all") { ui.asking = true }.buttonStyle(.stop).disabled(ui.asking || !scope.contains { store.info($0).state.canStop })
             }
@@ -160,7 +153,7 @@ private struct CheckedLine: View {
 
     var body: some View {
         let servers = host.map { store.serversByHost[$0] ?? [] } ?? store.servers
-        let running = servers.filter { store.checks[$0.id] == .up }.count
+        let running = servers.filter(store.isOn).count
         let offline = host.map(store.isOffline) == true
         let last = store.lastCheck
         TimelineView(.periodic(from: .now, by: 1)) { context in

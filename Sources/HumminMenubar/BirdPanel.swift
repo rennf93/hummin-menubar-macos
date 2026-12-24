@@ -9,7 +9,6 @@ struct BirdPanel: View {
     let openWindow: () -> Void
     @State private var asking = false
 
-    private static let rowHeight: CGFloat = 46
     private static let visibleRows = 8
 
     var body: some View {
@@ -30,7 +29,7 @@ struct BirdPanel: View {
                     .padding(.horizontal, 14).padding(.bottom, 10)
             }
             ScrollView { rows(on) }
-                .frame(height: CGFloat(min(on.count, Self.visibleRows)) * Self.rowHeight)
+                .frame(height: CGFloat(min(on.count, Self.visibleRows)) * PanelRow.height)
                 .scrollDisabled(on.count <= Self.visibleRows)
             if !recent.isEmpty {
                 Text("Used recently").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -51,7 +50,7 @@ struct BirdPanel: View {
 
     private func rows(_ infos: [ServerInfo]) -> some View {
         VStack(spacing: 0) {
-            ForEach(infos) { PanelRow(store: store, info: $0).equatable().frame(height: Self.rowHeight) }
+            ForEach(infos) { PanelRow(store: store, info: $0).equatable() }
         }
     }
 }
@@ -60,6 +59,7 @@ private struct PanelRow: View, Equatable {
     let store: FleetStore
     let info: ServerInfo
 
+    static let height: CGFloat = 46
     static func == (a: Self, b: Self) -> Bool { a.info == b.info }
 
     var body: some View {
@@ -76,7 +76,7 @@ private struct PanelRow: View, Equatable {
             Spacer(minLength: 8)
             MainAction(store: store, info: info)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 14).frame(height: Self.height)
         .overlay(alignment: .top) { Rectangle().fill(Look.hairline).frame(height: 0.5) }
     }
 }

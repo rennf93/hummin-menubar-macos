@@ -106,7 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     private func showWindow() {
         let w = window ?? makeWindow()
         window = w
+        let opening = !w.isVisible
         w.makeKeyAndOrderFront(nil)
+        if opening { w.makeFirstResponder(nil) } // AppKit would put the cursor in the search field
         NSApp.activate()
         store.setVisible(.window, true)
     }

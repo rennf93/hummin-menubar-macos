@@ -76,7 +76,7 @@ struct SidebarMaterial: NSViewRepresentable {
 struct CardGrid: Layout {
     private func columns(_ width: CGFloat) -> (count: Int, width: CGFloat) {
         let count = max(1, Int((width + Look.gap) / (Look.cardMin + Look.gap)))
-        return (count, (width - Look.gap * CGFloat(count - 1)) / CGFloat(count))
+        return (count, max(0, (width - Look.gap * CGFloat(count - 1)) / CGFloat(count)))
     }
 
     func makeCache(subviews _: Subviews) -> [CGFloat: [CGFloat]] { [:] }
@@ -95,7 +95,8 @@ struct CardGrid: Layout {
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGFloat: [CGFloat]]) -> CGSize {
-        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 640, height: 0)).width
+        // SwiftUI also asks with an infinite width ("how wide could you be?") while the details slide in
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 640
         let heights = rowHeights(subviews, width, &cache)
         return CGSize(width: width, height: heights.reduce(0, +) + Look.gap * CGFloat(max(0, heights.count - 1)))
     }
@@ -298,12 +299,15 @@ struct ModeSwitch: View {
 struct SearchField: View {
     @Binding var text: String
     var focused: FocusState<Bool>.Binding
+    let onMove: (Int) -> Void // arrow keys walk the results while you type
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
             TextField("Search models", text: $text).textFieldStyle(.plain).focused(focused)
+                .onKeyPress(.downArrow) { onMove(1); return .handled }
+                .onKeyPress(.upArrow) { onMove(-1); return .handled }
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain).accessibilityLabel("Clear search")

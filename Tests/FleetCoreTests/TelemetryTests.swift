@@ -144,26 +144,26 @@ final class TelemetryTests: XCTestCase {
     func testTelemetryStateKeepsLastGoodThroughOneFailure() {
         let good = HostTelemetry(temperatureC: 50, memoryUsedBytes: 1_073_741_824, memoryTotalBytes: 2_147_483_648)
         var state = HostTelemetryState()
-        XCTAssertNil(state.text)                       // nothing fetched yet
+        XCTAssertNil(state.current)                    // nothing fetched yet
         state.record(good)
-        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
+        XCTAssertEqual(state.current, good)
         state.record(nil)                              // one miss: keep the numbers
-        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
-        state.record(nil)                              // two in a row: "-"
-        XCTAssertEqual(state.text, "-")
+        XCTAssertEqual(state.current, good)
+        state.record(nil)                              // two in a row: gone
+        XCTAssertNil(state.current)
         state.record(good)                             // recovered
-        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB")
+        XCTAssertEqual(state.current, good)
         state.record(nil); state.record(good); state.record(nil)
-        XCTAssertEqual(state.text, "50 °C · 1.0 / 2.0 GB") // failures must be consecutive
+        XCTAssertEqual(state.current, good) // failures must be consecutive
     }
 
-    func testTelemetryStateDashWhenNeverGood() {
+    func testTelemetryStateIsEmptyWhenNeverGood() {
         var state = HostTelemetryState()
         state.record(nil)
-        XCTAssertEqual(state.text, "-")
+        XCTAssertNil(state.current)
         var empty = HostTelemetryState()
         empty.record(.empty)                           // answered, nothing usable: also a failure
-        XCTAssertEqual(empty.text, "-")
+        XCTAssertNil(empty.current)
     }
 
     func testMissingHostsFileIsEmpty() {

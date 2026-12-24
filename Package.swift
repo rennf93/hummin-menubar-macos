@@ -13,5 +13,6 @@ let package = Package(
             resources: [.copy("Resources")]
         ),
         .testTarget(name: "FleetCoreTests", dependencies: ["FleetCore"], path: "Tests/FleetCoreTests"),
+        .testTarget(name: "HumminMenubarTests", dependencies: ["HumminMenubar", "FleetCore"], path: "Tests/HumminMenubarTests"),
     ]
 )

@@ -11,6 +11,16 @@ public struct HostTelemetry: Equatable, Sendable {
     }
     /// What an exporter that did not answer (or exposed nothing usable) yields.
     public static let empty = HostTelemetry()
+
+    public var memoryFraction: Double? {
+        guard let used = memoryUsedBytes, let total = memoryTotalBytes, total > 0 else { return nil }
+        return min(1, used / total)
+    }
+    /// "9.7 GB free"
+    public var freeText: String? {
+        guard let used = memoryUsedBytes, let total = memoryTotalBytes else { return nil }
+        return String(format: "%.1f GB free", (total - used) / 1_073_741_824)
+    }
 }
 
 private struct Sample {
@@ -104,17 +114,14 @@ public func telemetryLine(_ t: HostTelemetry) -> String? {
     return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
 }
 
-/// What one host's telemetry line shows over time. One failed fetch keeps the last good numbers (no flicker);
-/// "-" appears after 2 failures in a row, or when a fetch has completed and there never was a good value.
-/// An answer with nothing usable counts as a failure.
+/// One host's numbers over time. One failed fetch keeps the last good ones (no flicker); they go after 2 failures
+/// in a row. An answer with nothing usable counts as a failure.
 public struct HostTelemetryState: Equatable, Sendable {
     public private(set) var lastGood: HostTelemetry?
     public private(set) var failures = 0
-    public private(set) var settled = false
     public init() {}
 
     public mutating func record(_ result: HostTelemetry?) {
-        settled = true
         if let result, telemetryLine(result) != nil {
             lastGood = result
             failures = 0
@@ -123,12 +130,7 @@ public struct HostTelemetryState: Equatable, Sendable {
         }
     }
 
-    /// nil until the first fetch lands; then the line or "-".
-    public var text: String? {
-        guard settled else { return nil }
-        if let lastGood, failures < 2 { return telemetryLine(lastGood) }
-        return "-"
-    }
+    public var current: HostTelemetry? { failures < 2 ? lastGood : nil }
 }
 
 // ---- hosts.json ---------------------------------------------------------------------

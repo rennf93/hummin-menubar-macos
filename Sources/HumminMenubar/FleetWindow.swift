@@ -4,10 +4,17 @@ import SwiftUI
 import FleetCore
 #endif
 
-// ---- helpers ---------------------------------------------------------------------
+enum Page: Hashable { case running, models, problems, host(String) }
 
-func logsURL(_ name: String) -> URL {
-    URL(fileURLWithPath: Config.logsDirectory + "/" + name)
+/// What the window shows. Separate from the store: the fleet does not change when you look at another page.
+@MainActor @Observable
+final class WindowState {
+    var page = Page.running { didSet { query = ""; asking = false } }
+    var selected: String? // a ModelGroup id
+    var query = "" { didSet { if query != oldValue { asking = false } } } // the text field also writes back what it already had
+    var asking = false    // "Stop 7 servers?" is showing
+
+    var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 }
 
 private func configFolder(_ store: FleetStore) -> URL {
@@ -17,164 +24,150 @@ private func configFolder(_ store: FleetStore) -> URL {
     return dir
 }
 
-private func checkedText(_ last: Date?, now: Date) -> String {
-    guard let last else { return "Not checked yet" }
-    let s = Int(now.timeIntervalSince(last))
-    if s < 2 { return "Checked just now" }
-    return s < 60 ? "Checked \(s) s ago" : "Checked \(s / 60) min ago"
+func revealConfig(_ store: FleetStore) {
+    if let path = store.configPath { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+    else { NSWorkspace.shared.open(configFolder(store)) }
 }
 
-/// Two equal columns, row-major, each row as tall as its taller card, cards top-aligned.
-/// A layout instead of LazyVGrid or stacked HStacks: every card keeps its identity and animates to its new
-/// position when a card above it resizes or the filter regroups the cards.
-private struct TwoColumnLayout: Layout {
-    let spacing: CGFloat
-
-    private func columnWidth(_ proposal: ProposedViewSize) -> CGFloat {
-        max(0, ((proposal.width ?? 640) - spacing) / 2)
-    }
-
-    private func rowHeights(_ subviews: Subviews, columnWidth: CGFloat) -> [CGFloat] {
-        stride(from: 0, to: subviews.count, by: 2).map { first in
-            subviews[first..<min(first + 2, subviews.count)]
-                .map { $0.sizeThatFits(ProposedViewSize(width: columnWidth, height: nil)).height }.max() ?? 0
-        }
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let heights = rowHeights(subviews, columnWidth: columnWidth(proposal))
-        return CGSize(width: proposal.width ?? 640, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let width = columnWidth(proposal)
-        var y = bounds.minY
-        for (row, height) in rowHeights(subviews, columnWidth: width).enumerated() {
-            for column in 0..<2 where row * 2 + column < subviews.count {
-                subviews[row * 2 + column].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (width + spacing), y: y),
-                                                 anchor: .topLeading, proposal: ProposedViewSize(width: width, height: nil))
-            }
-            y += height + spacing
-        }
-    }
+func revealLogs() {
+    let log = logsURL("hummin-menubar-actions.log")
+    if FileManager.default.fileExists(atPath: log.path) { NSWorkspace.shared.activateFileViewerSelecting([log]) }
+    else { NSWorkspace.shared.open(URL(fileURLWithPath: Config.logsDirectory)) }
 }
 
 // ---- root --------------------------------------------------------------------------
 
 struct FleetView: View {
-    @Bindable var store: FleetStore
+    let store: FleetStore
+    @Bindable var ui: WindowState
     var onClose: () -> Void = {}
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            if let error = store.configError { banner(error) }
-            list
-            footer
+        let model = ui.selected.flatMap { id in store.models.first { $0.id == id } }
+        GeometryReader { geo in
+            let wide = geo.size.width >= 1000 // else the details slide over the page
+            HStack(spacing: 0) {
+                Sidebar(store: store, ui: ui).frame(width: Look.sidebar)
+                Rectangle().fill(Look.hairline).frame(width: 0.5)
+                VStack(spacing: 0) {
+                    TopBar(store: store, ui: ui, searchFocused: $searchFocused)
+                    if let error = store.configError { banner(error) }
+                    PageBody(store: store, ui: ui)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if wide, let model { details(model) }
+            }
+            .overlay(alignment: .trailing) {
+                if !wide, let model { details(model).shadow(color: .black.opacity(0.2), radius: 18, x: -6) }
+            }
+            .animation(reduceMotion ? nil : Motion.disclosure, value: model == nil)
         }
-        .frame(minWidth: 860, minHeight: 520)
-        .background(GlassBackdrop())
+        .background(Look.window)
+        .ignoresSafeArea()
+        .frame(minWidth: 760, minHeight: 480)
         .background(shortcuts)
+        .tint(Look.accent)
     }
 
-    // Cmd-F and Esc live in hidden buttons so they work wherever focus is.
+    private func details(_ model: ModelGroup) -> some View {
+        DetailsPane(store: store, model: model) { ui.selected = nil }
+            .frame(width: Look.details)
+            .background(Look.window)
+            .overlay(alignment: .leading) { Rectangle().fill(Look.hairline).frame(width: 0.5) }
+            .transition(reduceMotion ? .opacity.animation(Motion.hover) : .move(edge: .trailing))
+    }
+
+    // Hidden buttons, so the keys work wherever focus is.
     private var shortcuts: some View {
         ZStack {
-            Button("Find") { searchFocused = true }.keyboardShortcut("f", modifiers: .command)
-            Button("Close") { if store.query.isEmpty { onClose() } else { store.query = "" } }
-                .keyboardShortcut(.cancelAction)
+            Button("Search") { searchFocused = true }.keyboardShortcut("f", modifiers: .command)
+            Button("Search") { searchFocused = true }.keyboardShortcut("/", modifiers: []).disabled(searchFocused)
+            Button("Next") { ui.move(1, in: store) }.keyboardShortcut(.downArrow, modifiers: [])
+            Button("Previous") { ui.move(-1, in: store) }.keyboardShortcut(.upArrow, modifiers: [])
+            Button("Back") {
+                if ui.searching { ui.query = "" } else if ui.asking { ui.asking = false }
+                else if ui.selected != nil { ui.selected = nil } else { onClose() }
+            }
+            .keyboardShortcut(.cancelAction)
         }
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
 
-    private var topBar: some View {
-        let running = runningCount(store.servers, up: store.up)
-        let summary = store.servers.isEmpty ? "No servers"
-            : fleetSummary(total: store.servers.count, running: running, checked: store.lastCheck != nil)
-        return HStack(spacing: 16) {
-            StatusRing(running: running, total: store.servers.count, size: 32, lineWidth: 5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(summary).font(.title2.weight(.semibold))
-                    .contentTransition(.numericText())
-                    .animation(Motion.disclosure, value: summary)
-                TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(checkedText(store.lastCheck, now: ctx.date)).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 16)
-            // fixed slot: the spinner appearing must not push the search field
-            ZStack { if store.checking { ProgressView().controlSize(.small) } }.frame(width: 16, height: 16)
-            SearchField(text: $store.query, focused: $searchFocused).frame(width: 260)
-            Button { store.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(HumminIconButtonStyle())
-                .keyboardShortcut("r", modifiers: .command)
-                .help("Refresh (\u{2318}R)")
-                .accessibilityLabel("Refresh")
-        }
-        .padding(.horizontal, Look.page).padding(.top, Look.gridGap).padding(.bottom, Look.gridGap)
-    }
-
     private func banner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-            Text(message).font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            Button("Reveal Config Folder") { NSWorkspace.shared.open(configFolder(store)) }
-                .buttonStyle(HumminButtonStyle(.secondary))
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Look.bad)
+            Text(message).font(Look.small).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Button("Open Config Folder") { NSWorkspace.shared.open(configFolder(store)) }.buttonStyle(.plainGray)
         }
         .padding(12)
-        .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal, Look.page).padding(.bottom, Look.gridGap)
+        .background(Look.bad.opacity(Look.tint), in: .rect(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, Look.page).padding(.top, Look.page)
     }
+}
 
-    private var list: some View {
-        let groups = Dictionary(grouping: store.servers, by: \.host)
-        let searching = !store.query.trimmingCharacters(in: .whitespaces).isEmpty
-        let cards: [(host: String, all: [Server], shown: [Server])] =
-            orderedHosts(hostOrder: store.hostOrder, servers: store.servers).compactMap { host in
-                let all = groups[host] ?? []
-                let shown = all.filter { matches($0, query: store.query) }
-                return shown.isEmpty ? nil : (host, all, shown)
-            }
-        return ScrollView {
-            VStack(spacing: Look.gridGap) {
-                if searching && cards.isEmpty {
-                    Text("No servers match \u{201C}\(store.query)\u{201D}")
-                        .foregroundStyle(.secondary).padding(.top, 40)
-                }
-                TwoColumnLayout(spacing: Look.gridGap) {
-                    ForEach(cards, id: \.host) { card in
-                        HostCard(store: store, host: card.host, all: card.all, shown: card.shown, forceExpanded: searching)
-                    }
-                }
-            }
-            .padding(.horizontal, Look.page).padding(.bottom, Look.page)
-            .animation(reduceMotion ? nil : Motion.disclosure, value: store.query)
+// ---- top bar ----------------------------------------------------------------------------
+
+private struct TopBar: View {
+    let store: FleetStore
+    @Bindable var ui: WindowState
+    var searchFocused: FocusState<Bool>.Binding
+
+    private var title: String {
+        if ui.searching { return "Search" }
+        switch ui.page {
+        case .running: return "Running"
+        case .models: return "All models"
+        case .problems: return "Needs a look"
+        case .host(let host): return host
         }
     }
 
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "gearshape").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(store.configPath ?? "No config loaded")
-                .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Button {
-                if let p = store.configPath { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)]) }
-                else { NSWorkspace.shared.open(configFolder(store)) }
-            } label: { Text("Reveal Config") }
-                .buttonStyle(HumminButtonStyle(.quiet, icon: "folder"))
-            Button {
-                let log = logsURL("hummin-menubar-actions.log")
-                if FileManager.default.fileExists(atPath: log.path) { NSWorkspace.shared.activateFileViewerSelecting([log]) }
-                else { NSWorkspace.shared.open(URL(fileURLWithPath: Config.logsDirectory)) }
-            } label: { Text("Open Logs") }
-                .buttonStyle(HumminButtonStyle(.quiet, icon: "doc.text"))
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(Look.title).lineLimit(1).accessibilityAddTraits(.isHeader)
+                CheckedLine(store: store, host: ui.pageHost)
+            }
+            Spacer(minLength: 0)
+            // fixed slot: the spinner must not push the search field
+            ZStack { if store.checking { ProgressView().controlSize(.small) } }.frame(width: 16, height: 16)
+            SearchField(text: $ui.query, focused: searchFocused) { ui.move($0, in: store) }.frame(minWidth: 130, maxWidth: 200)
+            if let scope = ui.stopAllScope(store) {
+                Button("Stop all") { ui.asking = true }.buttonStyle(.stop).disabled(ui.asking || !scope.contains { store.info($0).state.canStop })
+            }
+            Button { store.refresh(force: true) } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.iconOnly).keyboardShortcut("r", modifiers: .command)
+                .help("Check again (\u{2318}R)").accessibilityLabel("Check again")
         }
-        .padding(.horizontal, Look.page).padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .padding(.horizontal, Look.page).frame(height: Look.bar)
+        .overlay(alignment: .bottom) { Rectangle().fill(Look.hairline).frame(height: 0.5) }
+    }
+}
+
+/// "7 running, checked just now". Checks run every 5 s, so a faster clock would only cost power. Fixed frame: its tick
+/// must not lay out the window.
+private struct CheckedLine: View {
+    let store: FleetStore
+    let host: String?
+
+    var body: some View {
+        let servers = host.map { store.serversByHost[$0] ?? [] } ?? store.servers
+        let running = servers.filter(store.isOn).count
+        let offline = host.map(store.isOffline) == true
+        let last = store.lastCheck
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            Text(offline ? "Offline" : "\(running) running\(host == nil ? "" : " here"), \(ago(last, context.date))")
+                .font(Look.small).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                .frame(width: 210, height: 15, alignment: .leading)
+        }
+        .frame(width: 210, height: 15)
+    }
+
+    private func ago(_ last: Date?, _ now: Date) -> String {
+        guard let last else { return "checking..." }
+        let s = Int(now.timeIntervalSince(last))
+        return s < 10 ? "checked just now" : s < 60 ? "checked \(s) s ago" : "checked \(s / 60) min ago"
     }
 }

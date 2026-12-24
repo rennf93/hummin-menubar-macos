@@ -4,7 +4,7 @@ private final class OutputBox: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
     func append(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
-    var text: String { lock.lock(); defer { lock.unlock() }; return String(data: data, encoding: .utf8) ?? "<non-utf8>" }
+    var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
 }
 
 extension Process {
@@ -31,7 +31,10 @@ extension Process {
         }
         defer { reader.readabilityHandler = nil; try? reader.close() }
         do { try p.run() } catch { return (-1, error.localizedDescription) }
-        guard waitWithDeadline(p, timeout) else { return (-1, box.text) }
+        guard waitWithDeadline(p, timeout) else {
+            _ = eof.wait(timeout: .now() + 0.2) // what it said last is the reason it hung
+            return (-1, box.text)
+        }
         // Grandchildren may keep the pipe open; do not wait for them for long.
         _ = eof.wait(timeout: .now() + 1)
         return (p.terminationStatus, box.text)

@@ -203,6 +203,62 @@ final class FleetStoreTests: XCTestCase {
         XCTAssertEqual([a, b].map { word(store, $0) }, ["Stopped", "Loading..."])
     }
 
+    func testAGroupStaysWhenItsStartIsStoppedFirst() async {
+        let a = srv("a", group: "gpu"), b = srv("b", group: "gpu"), store = makeStore([a, b])
+        runner.set("health a", exit: 1)
+        let starting = runner.hold("up b")
+        store.perform(.start, on: b)
+        await fulfillment(of: [starting], timeout: 5)
+        store.perform(.start, on: a) // waits for b's start
+        store.perform(.stop, on: a)
+        runner.open("up b")
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertEqual(runner.actions, ["down a", "up b", "down a"])
+        XCTAssertEqual([a, b].map { word(store, $0) }, ["Stopped", "Running"])
+    }
+
+    func testANeighborThatWouldNotStopSaysSo() async {
+        let a = srv("a", group: "gpu"), b = srv("b", group: "gpu"), c = srv("c", group: "gpu"), store = makeStore([a, b, c])
+        runner.set("health c", exit: 1)
+        for id in ["b", "c"] { runner.set("down \(id)", exit: 1, out: "no such container") }
+        await round(store)
+        store.perform(.start, on: a)
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertEqual(store.info(b).problem?.text, "Stop failed (exit 1): no such container")
+        XCTAssertNil(store.info(c).problem) // it was not running anyway
+    }
+
+    func testStoppingANeighborEndsItsWarmUp() async {
+        let a = srv("a", group: "gpu"), store: FleetStore
+        // port 1: nothing listens, so the warm-up stays at "waiting for /health"
+        let w = Server(id: "w", label: "w", host: "Mac", port: 1, up: "up w", down: "down w", health: "health w", mutexGroup: "gpu", warm: true, hostIp: "127.0.0.1")
+        store = makeStore([a, w])
+        store.perform(.start, on: w)
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertEqual(store.info(w).warmth, .warming)
+        runner.set("health w", exit: 1)
+        store.perform(.start, on: a)
+        XCTAssertNil(store.warmState["w"])
+        await until { store.pending.isEmpty && !store.checking }
+        XCTAssertNil(store.warmState["w"])
+    }
+
+    func testAModeReadFromBeforeAChangeIsDropped() async {
+        let a = Server(id: "a", label: "a", host: "Mac", up: "up a", down: "down a", health: "health a", modes: ["all", "off"], modeGet: "mode", modeSet: "set {mode}")
+        let store = makeStore([a])
+        runner.set("mode", exit: 0, out: "all")
+        let stale = runner.hold("mode")
+        store.refresh(force: true)
+        await fulfillment(of: [stale], timeout: 5)
+        runner.set("mode", exit: 0, out: "off")
+        store.setMode("off", on: a)
+        await until { store.pendingMode["a"] == nil }
+        runner.open("mode") // answers "all", from before the change
+        var modes: [String?] = []
+        await until { modes.append(store.info(a).mode); return !store.checking }
+        XCTAssertEqual(Set(modes), ["off"])
+    }
+
     func testAModeChangeDuringAnActionLeavesTheActionAlone() async {
         let a = Server(id: "a", label: "a", host: "Mac", up: "up a", down: "down a", health: "health a", modes: ["all", "off"], modeGet: "mode", modeSet: "set {mode}")
         let store = makeStore([a])

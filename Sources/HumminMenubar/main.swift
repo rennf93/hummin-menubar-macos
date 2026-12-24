@@ -164,13 +164,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
 let (loadedServers, loadedHostOrder, loadedPath, configError): ([Server], [String], String?, String?) = {
     switch Config.load() {
-    case .success(let (config, path)):
+    case .success((var config, let path)):
         Process.appendToLog(Config.logsDirectory + "/hummin-menubar.log",
             "[\(Int(Date().timeIntervalSince1970))] loaded \(config.servers.count) servers from \(path)\n")
-        let repeated = Set(repeatedIDs(config.servers)).sorted()
-        var seen = Set<String>()
-        return (sortedServers(config).filter { seen.insert($0.id).inserted }, config.hostOrder, path,
-                repeated.isEmpty ? nil : "servers.json uses an id more than once (\(repeated.joined(separator: ", "))). Only one server per id is shown.")
+        let repeated = config.dropRepeatedIDs()
+        return (sortedServers(config), config.hostOrder, path,
+                repeated.isEmpty ? nil : "servers.json uses an id more than once (\(repeated.joined(separator: ", "))). Only the first server with it is shown.")
     case .failure(let error):
         return ([], [], nil, error.localizedDescription)
     }

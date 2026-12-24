@@ -288,9 +288,19 @@ final class FleetStore {
         let running = ([server] + siblings).compactMap { actionTasks[$0.id] }
         actionTasks[id] = Task {
             for task in running { await task.value }
-            for (other, turn) in stops {
-                _ = await Self.shell(runner, other.down, timeout: 25)
-                if pending[other.id] == .stop, await end(other, turn: turn) { flush() }
+            for (other, otherTurn) in stops {
+                var problem: RowProblem?
+                if turns[id] == turn { // else this start was stopped, and the rest of the group can stay
+                    let r = await Self.shell(runner, other.down, timeout: 25)
+                    if r.exit != 0 { problem = failure(of: .stop, exit: r.exit, out: r.out) }
+                }
+                guard pending[other.id] == .stop, await end(other, turn: otherTurn) else { continue }
+                flush()
+                // stopping a server that is not loaded may well fail: only one that still runs is worth a word
+                if let problem, checks[other.id] == .up {
+                    problems[other.id] = problem
+                    Self.logAction("\(other.id) stop for \(id): \(problem.text)", output: problem.details)
+                }
             }
             if !stops.isEmpty { try? await Task.sleep(for: settle) }
             guard turns[id] == turn else { return } // stopped before it began

@@ -70,9 +70,11 @@ final class FleetCoreTests: XCTestCase {
         XCTAssertFalse(matches(srv("x"), query: "9"))
     }
 
-    func testRepeatedIDs() {
-        XCTAssertEqual(repeatedIDs([srv("a"), srv("b"), srv("a"), srv("a")]), ["a", "a"])
-        XCTAssertEqual(repeatedIDs([srv("a"), srv("b")]), [])
+    func testOnlyTheFirstRowOfAnIDStays() {
+        var config = MenubarConfig(hostOrder: [], servers: [srv("a", label: "Zed"), srv("b"), srv("a", label: "Copy"), srv("a")])
+        XCTAssertEqual(config.dropRepeatedIDs(), ["a"])
+        XCTAssertEqual(config.servers.map(\.label), ["Zed", srv("b").label])
+        XCTAssertEqual(config.dropRepeatedIDs(), [])
     }
 
     func testMutexSiblings() {

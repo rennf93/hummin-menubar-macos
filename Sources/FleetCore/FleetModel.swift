@@ -100,10 +100,17 @@ public func sortedServers(_ config: MenubarConfig) -> [Server] {
     }
 }
 
-/// The rows whose id is already taken. A row is found by its id, so the app shows only the first one with it.
-public func repeatedIDs(_ servers: [Server]) -> [String] {
-    var seen = Set<String>()
-    return servers.map(\.id).filter { !seen.insert($0).inserted }
+extension MenubarConfig {
+    /// A row is found by its id, so only the first one with it can stay. Returns the ids that came more than once.
+    public mutating func dropRepeatedIDs() -> [String] {
+        var seen = Set<String>(), repeated = Set<String>()
+        servers.removeAll { server in
+            if seen.insert(server.id).inserted { return false }
+            repeated.insert(server.id)
+            return true
+        }
+        return repeated.sorted()
+    }
 }
 
 public func mutexSiblings(of server: Server, in servers: [Server]) -> [Server] {

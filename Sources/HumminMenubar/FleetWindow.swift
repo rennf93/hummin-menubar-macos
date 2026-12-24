@@ -11,7 +11,7 @@ enum Page: Hashable { case running, models, problems, host(String) }
 final class WindowState {
     var page = Page.running { didSet { query = ""; asking = false } }
     var selected: String? // a ModelGroup id
-    var query = ""
+    var query = "" { didSet { asking = false } }
     var asking = false    // "Stop 7 servers?" is showing
 
     var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }

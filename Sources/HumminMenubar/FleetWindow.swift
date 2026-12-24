@@ -146,7 +146,8 @@ private struct TopBar: View {
     }
 }
 
-/// "7 running, checked 3 s ago". Fixed frame: its tick every second must not lay out the window.
+/// "7 running, checked just now". Checks run every 5 s, so a faster clock would only cost power. Fixed frame: its tick
+/// must not lay out the window.
 private struct CheckedLine: View {
     let store: FleetStore
     let host: String?
@@ -156,7 +157,7 @@ private struct CheckedLine: View {
         let running = servers.filter(store.isOn).count
         let offline = host.map(store.isOffline) == true
         let last = store.lastCheck
-        TimelineView(.periodic(from: .now, by: 1)) { context in
+        TimelineView(.periodic(from: .now, by: 5)) { context in
             Text(offline ? "Offline" : "\(running) running\(host == nil ? "" : " here"), \(ago(last, context.date))")
                 .font(Look.small).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                 .frame(width: 210, height: 15, alignment: .leading)
@@ -167,6 +168,6 @@ private struct CheckedLine: View {
     private func ago(_ last: Date?, _ now: Date) -> String {
         guard let last else { return "checking..." }
         let s = Int(now.timeIntervalSince(last))
-        return s < 2 ? "checked just now" : s < 60 ? "checked \(s) s ago" : "checked \(s / 60) min ago"
+        return s < 10 ? "checked just now" : s < 60 ? "checked \(s) s ago" : "checked \(s / 60) min ago"
     }
 }

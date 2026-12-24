@@ -14,7 +14,7 @@ The layout also works against how the fleet is used. The live list has 123 rows 
 |---|---|---|---|
 | Shells started per round of checks | 127 | 38 or fewer | 38 |
 | CPU for the 89 plain web checks | most of the 1.7 s measured for 110 shell checks | under 0.1 s (0.04 to 0.07 s in a trial) | 0.04 to 0.075 s; the same answer as the shell for all 89 |
-| Half of the web checks answered | about 2.3 s when hosts are off | under 0.1 s (0.03 to 0.05 s in the trial) | 0.02 to 0.04 s, five hosts off |
+| Half of the web checks answered | about 2.3 s when hosts are off | under 0.1 s (0.03 to 0.05 s in the trial) | 0.02 to 0.05 s. The first round after a pause took 2 s: five hosts were off, and they hold more than half of the rows |
 | CPU when one row changes state | about 1,000 ms | under 150 ms | 240 to 280 ms with 8 cards: missed. It is the 0.25 s glide, once per start or stop |
 | "Checked" clock, all cards open | 35 ms every second | under 5 ms per second | 0.8 ms per second, ticking every 5 s |
 

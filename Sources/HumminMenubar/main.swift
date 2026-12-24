@@ -3,10 +3,13 @@ import FleetCore
 import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let store: FleetStore
+    private let ui = WindowState()
     private var window: NSWindow?
+    private var panel: NSPopover?
+    private var panelClosedAt = Date.distantPast
 
     init(store: FleetStore) {
         self.store = store
@@ -23,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         if let error = store.configError { log(error) }
-        store.refresh(force: true) // once at launch; polling only runs while the window is visible
+        store.refresh(force: true) // once at launch; polling only runs while the window or the panel is visible
     }
 
     // ---- status item ---------------------------------------------------------------
@@ -41,34 +44,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
         } else {
-            toggleWindow()
+            togglePanel()
         }
     }
 
-    @objc private func openWindow() { showWindow() }
+    @objc private func openWindow() {
+        panel?.performClose(nil)
+        showWindow()
+    }
     @objc private func refreshAll() { store.refresh(force: true) }
 
-    private func toggleWindow() {
-        if let w = window, w.isVisible, w.isKeyWindow { w.close() } else { showWindow() }
+    // ---- panel ------------------------------------------------------------------------
+
+    private func togglePanel() {
+        if let panel { panel.performClose(nil); return }
+        // The click that closes a transient popover also reaches this button: it must not open it again.
+        guard let button = statusItem.button, Date().timeIntervalSince(panelClosedAt) > 0.3 else { return }
+        let hosting = NSHostingController(rootView: BirdPanel(store: store) { [weak self] in self?.openWindow() })
+        hosting.sizingOptions = .preferredContentSize
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = hosting
+        popover.delegate = self
+        panel = popover
+        NSApp.activate()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        store.setVisible(.panel, true)
+    }
+
+    func popoverDidClose(_ _: Notification) {
+        panel = nil
+        panelClosedAt = Date()
+        store.setVisible(.panel, false)
     }
 
     // ---- window ----------------------------------------------------------------------
 
     private func makeWindow() -> NSWindow {
-        let hosting = NSHostingController(rootView: FleetView(store: store, onClose: { [weak self] in self?.window?.close() }))
+        let hosting = NSHostingController(rootView: FleetView(store: store, ui: ui, onClose: { [weak self] in self?.window?.close() }))
         hosting.sizingOptions = []
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 760),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        let size = NSSize(width: 1120, height: 720)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.contentViewController = hosting
         w.title = "Hummin"
-        w.toolbarStyle = .unified
+        w.titleVisibility = .hidden // the pages carry their own title
+        w.titlebarAppearsTransparent = true
+        w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
-        w.setContentSize(NSSize(width: 900, height: 760))
-        w.contentMinSize = NSSize(width: 860, height: 520)
+        w.setContentSize(size)
+        w.contentMinSize = NSSize(width: 760, height: 480)
         w.center()
-        // new autosave name: the glass-card layout has its own default size
-        w.setFrameAutosaveName("HumminFleetWindowGlass")
+        // new autosave name: the sidebar layout has its own default size
+        w.setFrameAutosaveName("HumminFleetWindowSidebar")
         w.delegate = self
         return w
     }
@@ -78,15 +108,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        store.startPolling()
+        store.setVisible(.window, true)
     }
 
     func windowDidChangeOcclusionState(_ _: Notification) {
         guard let w = window else { return }
-        if w.occlusionState.contains(.visible) { store.startPolling() } else { store.stopPolling() }
+        store.setVisible(.window, w.occlusionState.contains(.visible))
     }
 
-    func windowWillClose(_ _: Notification) { store.stopPolling() }
+    func windowWillClose(_ _: Notification) { store.setVisible(.window, false) }
 
     // ---- main menu (key equivalents in an accessory app) ------------------------------------
 

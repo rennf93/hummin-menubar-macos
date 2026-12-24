@@ -2,12 +2,6 @@ import XCTest
 import FleetCore
 
 final class FleetCoreTests: XCTestCase {
-    override func setUp() {
-        let dir = NSTemporaryDirectory() + "hmb-test-logs"
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        setenv("HUMMIN_MENUBAR_LOGS", dir, 1)
-    }
-
     func srv(_ id: String, label: String? = nil, host: String = "Mac", port: UInt16? = nil, mutex: String? = nil) -> Server {
         Server(id: id, label: label ?? id, host: host, port: port, up: "U", down: "D", health: "H", mutexGroup: mutex)
     }
@@ -15,47 +9,58 @@ final class FleetCoreTests: XCTestCase {
     // ---- rowState ----------------------------------------------------------------
 
     func testRowStateFullTable() {
-        let ups: [Bool?] = [nil, true, false]
-        let pendings: [ServerAction?] = [nil, .start, .stop, .restart]
-        for up in ups {
-            for pending in pendings {
-                for checked in [true, false] {
-                    let s = rowState(up: up, pending: pending, checked: checked)
-                    let ctx = "up=\(String(describing: up)) pending=\(String(describing: pending)) checked=\(checked)"
-                    switch pending {
-                    case .start?:
-                        XCTAssertEqual(s.phase, .pending(.start), ctx); XCTAssertEqual(s.stateWord, "Starting...", ctx)
-                        XCTAssertEqual([s.canStart, s.canStop, s.canRestart], [false, true, false], ctx)
-                    case .restart?:
-                        XCTAssertEqual(s.phase, .pending(.restart), ctx); XCTAssertEqual(s.stateWord, "Restarting...", ctx)
-                        XCTAssertEqual([s.canStart, s.canStop, s.canRestart], [false, true, false], ctx)
-                    case .stop?:
-                        XCTAssertEqual(s.phase, .pending(.stop), ctx); XCTAssertEqual(s.stateWord, "Stopping...", ctx)
-                        XCTAssertEqual([s.canStart, s.canStop, s.canRestart], [false, false, false], ctx)
-                    case nil:
-                        let expectPhase: ServerPhase = up == true ? .running : up == false ? .stopped : (checked ? .noResponse : .checking)
-                        let word = up == true ? "Running" : up == false ? "Stopped" : (checked ? "No response" : "Checking...")
-                        XCTAssertEqual(s.phase, expectPhase, ctx); XCTAssertEqual(s.stateWord, word, ctx)
-                        XCTAssertEqual([s.canStart, s.canStop, s.canRestart],
-                                       up == true ? [false, true, true] : [true, false, false], ctx)
-                    }
-                }
+        typealias Row = (check: CheckResult?, starting: Bool, phase: ServerPhase, word: String, buttons: [Bool]) // Start, Stop, Restart
+        let idle: [Row] = [
+            (nil, false, .checking, "Checking...", [true, false, false]),
+            (.up, false, .running, "Running", [false, true, true]),
+            (.down, false, .stopped, "Stopped", [true, false, false]),
+            (.noResponse, false, .noResponse, "No response", [true, false, false]),
+            (.loading, false, .loading, "Loading...", [false, true, false]),
+            (nil, true, .loading, "Loading...", [false, true, false]),
+            (.up, true, .running, "Running", [false, true, true]),
+            (.down, true, .loading, "Loading...", [false, true, false]),
+            (.noResponse, true, .loading, "Loading...", [false, true, false]),
+            (.loading, true, .loading, "Loading...", [false, true, false]),
+        ]
+        let busy: [(ServerAction, String, [Bool])] = [
+            (.start, "Starting...", [false, true, false]), (.restart, "Restarting...", [false, true, false]), (.stop, "Stopping...", [false, false, false]),
+        ]
+        for row in idle {
+            let s = rowState(check: row.check, pending: nil, starting: row.starting)
+            XCTAssertEqual(s.phase, row.phase, "\(row)"); XCTAssertEqual(s.stateWord, row.word, "\(row)")
+            XCTAssertEqual([s.canStart, s.canStop, s.canRestart], row.buttons, "\(row)")
+            for (action, word, buttons) in busy { // a pending action hides whatever the check says
+                let s = rowState(check: row.check, pending: action, starting: row.starting)
+                XCTAssertEqual(s.phase, .pending(action), "\(row)"); XCTAssertEqual(s.stateWord, word, "\(row)")
+                XCTAssertEqual([s.canStart, s.canStop, s.canRestart], buttons, "\(row) \(action)")
             }
         }
     }
 
-    // ---- summaries, filter, siblings, commands, ordering ------------------------------
-
-    func testFleetSummary() {
-        XCTAssertEqual(fleetSummary(total: 45, running: 3, checked: false), "Checking...")
-        XCTAssertEqual(fleetSummary(total: 45, running: 0, checked: true), "All servers stopped")
-        XCTAssertEqual(fleetSummary(total: 45, running: 3, checked: true), "3 of 45 running")
+    func testStartOutcome() {
+        let t0 = Date(timeIntervalSince1970: 0)
+        let table: [(TimeInterval, CheckResult, Bool, StartOutcome)] = [
+            (1, .down, false, .waiting), (299, .noResponse, false, .waiting), (300, .down, false, .gaveUp), (300, .noResponse, false, .gaveUp),
+            (300, .down, true, .waiting), (1799, .down, true, .waiting), (1800, .down, true, .gaveUp),
+            (9999, .up, false, .answered), (9999, .loading, false, .waiting),
+        ]
+        for (seconds, check, warming, expected) in table {
+            XCTAssertEqual(startOutcome(since: t0, now: t0 + seconds, check: check, warming: warming), expected, "\(seconds) \(check) \(warming)")
+        }
     }
 
-    func testRunningCount() {
-        let all = [srv("a"), srv("b"), srv("c")]
-        XCTAssertEqual(runningCount(all, up: ["a": true, "b": false]), 1)
+    // ---- failed actions ------------------------------------------------------------------
+
+    func testFailureTextIsTheLastLineOfTheOutput() {
+        let out = "Starting...\n\u{1B}[31mport 9992 already in use\u{1B}[0m\r\n\n  \n"
+        XCTAssertEqual(failure(of: .start, exit: 1, out: out),
+                       RowProblem(action: .start, text: "Start failed (exit 1): port 9992 already in use", details: "Starting...\nport 9992 already in use"))
+        XCTAssertEqual(failure(of: .stop, exit: 3, out: " \n").text, "Stop failed (exit 3)")
+        XCTAssertEqual(failure(of: .restart, exit: -1, out: "").text, "Restart timed out")
+        XCTAssertEqual(failure(of: .start, exit: 1, out: String(repeating: "x", count: 5000)).text.count, "Start failed (exit 1): ".count + 200)
     }
+
+    // ---- filter, siblings, commands, ordering ------------------------------
 
     func testMatches() {
         let s = srv("mac-qwen", label: "Qwen 3.8 27B", host: "NAS", port: 9998)
@@ -90,10 +95,8 @@ final class FleetCoreTests: XCTestCase {
     // ---- Process ------------------------------------------------------------------------
 
     func testPipeDrainDoesNotTimeOut() {
-        let r = Process.runLoggedCaptured("/bin/zsh", ["-lc", "head -c 200000 /dev/zero; exit 0"], timeout: 10)
-        XCTAssertEqual(r.exit, 0)
-        XCTAssertEqual(Process.runLogged("/bin/zsh", ["-lc", "head -c 200000 /dev/zero; exit 3"], timeout: 10), 3)
-        XCTAssertEqual(Process.runCaptured("/bin/zsh", ["-lc", "echo hi"]).out, "hi\n")
+        XCTAssertEqual(Process.runCaptured("/bin/sh", ["-c", "head -c 200000 /dev/zero; exit 3"], timeout: 10).exit, 3)
+        XCTAssertEqual(Process.runCaptured("/bin/sh", ["-c", "echo hi; echo there >&2"]).out, "hi\nthere\n")
     }
 
     func testLogRotatesPastTheCap() throws {
@@ -109,22 +112,9 @@ final class FleetCoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "fresh\nmore\n")
     }
 
-    func testHealthLogKeepsOnlyFailures() throws {
-        let marker = UUID().uuidString
-        let log = Config.logsDirectory + "/hummin-menubar-health.log"
-        Process.runLogged("/bin/zsh", ["-lc", "true ok-\(marker)"], timeout: 10)
-        Process.runLogged("/bin/zsh", ["-lc", "false bad-\(marker)"], timeout: 10)
-        let text = [log, log + ".old"].compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }.joined()
-        XCTAssertFalse(text.contains("ok-\(marker)"))
-        XCTAssertTrue(text.contains("bad-\(marker)"))
-    }
-
     func testDeadlineKills() {
         let start = Date()
-        XCTAssertEqual(Process.runLogged("/bin/zsh", ["-lc", "sleep 30"], timeout: 1), -1)
+        XCTAssertEqual(Process.runCaptured("/bin/sh", ["-c", "sleep 30"], timeout: 0.1).exit, -1)
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
-        let start2 = Date()
-        Process.run("/bin/zsh", ["-lc", "sleep 30"], wait: true, timeout: 1)
-        XCTAssertLessThan(Date().timeIntervalSince(start2), 3)
     }
 }

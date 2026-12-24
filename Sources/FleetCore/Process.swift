@@ -56,37 +56,6 @@ extension Process {
         return true
     }
 
-    // Like runCaptured, and writes failures and timeouts to the health log.
-    @discardableResult
-    public static func runLoggedCaptured(_ cmd: String, _ args: [String], timeout: TimeInterval = 10) -> (exit: Int32, out: String) {
-        let log = Config.logsDirectory + "/hummin-menubar-health.log"
-        guard let r = execute(cmd, args, timeout: timeout) else {
-            appendToLog(log, "[\(Int(Date().timeIntervalSince1970))] TIMEOUT after \(Int(timeout))s args=\(args.joined(separator: " "))\n")
-            return (-1, "")
-        }
-        if r.exit != 0 {
-            appendToLog(log, "[\(Int(Date().timeIntervalSince1970))] exit=\(r.exit) args=\(args.joined(separator: " ")) out=\(r.out.prefix(2000))\n")
-        }
-        return r
-    }
-
-    @discardableResult
-    public static func runLogged(_ cmd: String, _ args: [String], timeout: TimeInterval = 10) -> Int32 {
-        runLoggedCaptured(cmd, args, timeout: timeout).exit
-    }
-
-    // wait: true is runLogged with a deadline (a hung ssh must not block forever).
-    public static func run(_ cmd: String, _ args: [String], wait: Bool, timeout: TimeInterval = 25) {
-        if wait {
-            runLogged(cmd, args, timeout: timeout)
-        } else {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: cmd)
-            p.arguments = args
-            try? p.run()
-        }
-    }
-
     public static let logRotateBytes = 1_000_000
 
     // Logs serve the error in front of you, not history: past the cap the file

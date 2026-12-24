@@ -54,7 +54,7 @@ private struct Place: View, Equatable {
                 MainAction(store: store, info: info)
             }
             if !info.stopsNow.isEmpty {
-                Text("Stops \(info.stopsNow.joined(separator: ", ")) first. They share this host.").font(Look.small).foregroundStyle(.secondary)
+                Text("Stops \(info.stopsNow.joined(separator: ", ")) first: they cannot run together.").font(Look.small).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, 19)
             }
             if let problem = info.problem { failure(problem) }

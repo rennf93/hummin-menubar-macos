@@ -2,8 +2,8 @@
 
 A native macOS menubar app for controlling a personal fleet of LLM servers
 across multiple machines: local launchd services, Linux laptops over ssh
-(systemd), and NAS docker compose stacks. Click the bird and one window shows
-every host and every model, with start/stop/restart in place.
+(systemd), and NAS docker compose stacks. Click the bird to see what is
+running and stop it; open the window for every model and every host.
 
 ![window](docs/window.png)
 
@@ -13,31 +13,30 @@ specified in [DESIGN.md](DESIGN.md).
 
 ## Features
 
-- One window, opened from the menubar bird. Left click toggles it; right
-  click offers Open, Refresh All and Quit. No Dock icon
-- Host cards (Mac, Laptop, NAS - or whatever you define) that expand and
-  collapse and remember their state, each with a running count. Every server
-  row shows a state dot plus a word (running, stopped, starting..., no
-  response), its port and mode, and only the actions that apply right now
-- Crafted controls and motion: icon buttons that press and spring back,
-  hover fills, a flipping chevron tile, and cards that grow and fade their
-  rows in (expand, collapse and search filtering all animate). Reduce Motion
-  turns the movement off and keeps short fades
-- A filter field (Cmd-F) that searches label, id, host and port across the
-  whole fleet; Cmd-R refreshes; Esc clears the filter, then closes
-- Failures stay visible: a failed or timed-out action shows on its row with a
-  Show Log button, instead of only in the log file
+- Click the bird for a small panel: what is running, with Stop, and what you
+  used last, with Start. The window is one more click; right click offers Open,
+  Refresh All and Quit. No Dock icon
+- One window with a sidebar: what is running, all models, and a page per host
+  with its memory and temperature. A model that lives on several hosts is one
+  row, and its details show where it runs and where it could
+- States you can trust: a server says Running only after it answered. Until then
+  it says Loading, a silent host says No response, and a failed action keeps its
+  reason on the row, collected under "Needs a look"
+- Before you start something you see what it stops: servers in the same mutex
+  group (e.g. several models, one small GPU) never run together
+- Search with Cmd-F or / over name, id, host and port; arrows walk the models;
+  Cmd-R checks again; Esc goes back one step at a time
+- Copy a running server's address with one click
 - Config-driven: servers live in a personal `servers.json`, not in code. Adding
   a model or a machine never means recompiling
-- Mutex groups for servers that share a resource: starting one stops the
-  others (e.g. several models, one small GPU); the Start button names them
-- Optional mode switcher per server for anything driven by a mode file
+- Optional mode switch per server for anything driven by a mode file
   (included: a replay-trim proxy mode with instant `all / strip / off`
   switching)
-- Health checks run only while the window is visible (plus once at launch),
-  concurrently and bounded by timeouts, so an asleep laptop never stalls
-  anything and nothing polls in the background
-- Actions and health probes are logged to `~/Library/Logs/hummin-menubar-*.log`
+- Light on the machine: checks run only while the window or the panel is open
+  (plus once at launch), plain `curl` checks run inside the app without a shell,
+  and an asleep laptop never stalls anything
+- Actions, with the output of failed ones, and state changes are logged to
+  `~/Library/Logs/hummin-menubar-*.log`
   (`HUMMIN_MENUBAR_LOGS` points them elsewhere; the tests and the preview
   script use it so they never touch the real logs)
 
@@ -62,22 +61,27 @@ cp examples/servers.example.json ~/.config/hummin-menubar/servers.json
 Config search order: `$HUMMIN_MENUBAR_CONFIG`, then
 `~/.config/hummin-menubar/servers.json`, then `./servers.json`.
 
-Host cards can show a telemetry line ("52 °C · 6.1 / 15.8 GB") from a
-Prometheus node_exporter. List the exporters in the optional
-`~/.config/hummin-menubar/hosts.json` (see `examples/hosts.example.json`);
-a host that is not listed shows no line, and an exporter that does not answer
-shows "-". It is fetched with the health checks, only while the window is visible.
+A host can show its memory and temperature from a Prometheus node_exporter.
+List the exporters in the optional `~/.config/hummin-menubar/hosts.json` (see
+`examples/hosts.example.json`). They are read with the health checks, only while
+the window or the panel is open.
+
+A `health` command that is a plain `curl` of one URL with its output thrown away,
+such as `curl -sf -m 2 http://host:9998/health >/dev/null`, runs inside the app
+instead of a shell. Everything else runs in your login shell as written.
 
 | Field | Meaning |
 |---|---|
-| `hostOrder` | root menu order of the host groups |
+| `hostOrder` | order of the hosts in the sidebar |
 | `servers[].id` | stable identifier (used in logs) |
-| `servers[].label` | menu title |
-| `servers[].host` | group name, must appear in `hostOrder` to be shown |
-| `servers[].port` | optional, shown after the label; omit for non-network rows |
+| `servers[].label` | model name; servers with the same label are one model on several hosts |
+| `servers[].host` | host name; hosts that are not in `hostOrder` come last |
+| `servers[].port` | optional; omit for non-network rows |
 | `servers[].up` / `down` / `health` | shell commands; `health` exits 0 = running |
 | `servers[].mutexGroup` | optional exclusivity group (start one, stop the rest) |
 | `servers[].modes` / `modeGet` / `modeSet` | optional mode switcher; `{mode}` in `modeSet` is replaced |
+| `servers[].hostIp` | optional; with `port` it is the address to copy and to warm up |
+| `servers[].warm` / `warmKeyFile` | optional; after a start, wait for `/health` and send a one-token prompt so the model is loaded before you need it. `warmKeyFile` is a file with the API key |
 
 ## Run
 
@@ -117,10 +121,11 @@ until the agent is re-registered). Example plist (adjust paths, then
   login shell. That is the entire point (it wraps ssh, launchctl, docker),
   and it means the file is trusted input: never install a config you have
   not read, and keep personal hostnames out of anything you publish.
-- The app performs no network calls of its own. Every network action it can
-  trigger is a command you wrote in your config.
+- The app itself only calls addresses from your own config: plain `curl` health
+  checks, the exporters in `hosts.json`, and the warm-up of servers marked
+  `warm`. Everything else is a command you wrote.
 - Health checks and actions run concurrently and bounded by timeouts, so an
-  unreachable machine degrades to a gray dot, never to a hang.
+  unreachable machine shows as "No response", never as a hang.
 
 ## License
 
